@@ -1,5 +1,6 @@
 package com.smsforwarder.app
 
+import android.content.Context
 import android.util.Base64
 import org.json.JSONObject
 import java.io.OutputStreamWriter
@@ -17,18 +18,60 @@ object SmsForwarder {
     data class ChannelOutcome(val channel: String, val success: Boolean, val detail: String)
 
     fun formatTitle(config: ForwardConfig, slot: Int, sender: String): String {
+        return formatTitle(config.sim1Name, config.sim2Name, config.titleTemplate, slot, sender)
+    }
+
+    fun formatTitle(
+        sim1Name: String,
+        sim2Name: String,
+        titleTemplate: String,
+        slot: Int,
+        sender: String
+    ): String {
         val simName = when (slot) {
-            0 -> config.sim1Name.ifBlank { ConfigManager.DEFAULT_SIM1_NAME }
-            1 -> config.sim2Name.ifBlank { ConfigManager.DEFAULT_SIM2_NAME }
+            0 -> sim1Name.trim().ifBlank { ConfigManager.DEFAULT_SIM1_NAME }
+            1 -> sim2Name.trim().ifBlank { ConfigManager.DEFAULT_SIM2_NAME }
             in 2..Int.MAX_VALUE -> "卡${slot + 1}"
             else -> "未知卡"
         }
         val slotNum = if (slot >= 0) (slot + 1).toString() else "?"
-        val template = config.titleTemplate.ifBlank { ConfigManager.DEFAULT_TITLE_TEMPLATE }
+        val template = titleTemplate.trim().ifBlank { ConfigManager.DEFAULT_TITLE_TEMPLATE }
         return template
             .replace("{sim}", simName)
             .replace("{slot}", slotNum)
             .replace("{sender}", sender)
+    }
+
+    /**
+     * 统一分发到所有已启用通道，单个通道失败时自动派发 WorkManager 断网补发任务
+     */
+    fun dispatchAll(
+        context: Context,
+        config: ForwardConfig,
+        title: String,
+        body: String
+    ): List<ChannelOutcome> {
+        val channels = enabledChannels(config)
+        if (channels.isEmpty()) return emptyList()
+
+        val appCtx = context.applicationContext
+        val outcomes = mutableListOf<ChannelOutcome>()
+        val statuses = mutableListOf<String>()
+
+        for (ch in channels) {
+            val outcome = sendToChannel(config, ch, title, body)
+            outcomes.add(outcome)
+            if (outcome.success) {
+                statuses.add("$ch:OK")
+            } else {
+                statuses.add("$ch:重试中")
+                ForwardWorker.enqueueRetry(appCtx, ch, title, body)
+            }
+        }
+
+        val preview = body.replace("\n", " ").take(48)
+        ConfigManager.appendLog(appCtx, "$title -> ${statuses.joinToString(", ")}\n$preview")
+        return outcomes
     }
 
     fun sendToChannel(

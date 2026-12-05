@@ -14,7 +14,6 @@ class SmsReceiver : BroadcastReceiver() {
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
         if (messages.isNullOrEmpty()) return
 
-        // 拼接同一发件人的长短信分片
         val grouped = LinkedHashMap<String, StringBuilder>()
         for (sms in messages) {
             val sender = sms.displayOriginatingAddress ?: "未知号码"
@@ -22,32 +21,16 @@ class SmsReceiver : BroadcastReceiver() {
         }
 
         val slot = resolveSimSlot(intent)
-
         val appCtx = context.applicationContext
         val config = ConfigManager.load(appCtx)
-        val channels = SmsForwarder.enabledChannels(config)
-        if (channels.isEmpty()) return
+        if (SmsForwarder.enabledChannels(config).isEmpty()) return
 
         val pendingResult = goAsync()
         executor.execute {
             try {
                 for ((sender, bodyBuilder) in grouped) {
                     val title = SmsForwarder.formatTitle(config, slot, sender)
-                    val body = bodyBuilder.toString()
-                    val statuses = mutableListOf<String>()
-
-                    for (ch in channels) {
-                        val outcome = SmsForwarder.sendToChannel(config, ch, title, body)
-                        if (outcome.success) {
-                            statuses.add("$ch:OK")
-                        } else {
-                            statuses.add("$ch:重试中")
-                            ForwardWorker.enqueueRetry(appCtx, ch, title, body)
-                        }
-                    }
-
-                    val preview = body.replace("\n", " ").take(40)
-                    ConfigManager.appendLog(appCtx, "$title -> ${statuses.joinToString(", ")}\n$preview")
+                    SmsForwarder.dispatchAll(appCtx, config, title, bodyBuilder.toString())
                 }
             } finally {
                 pendingResult.finish()
