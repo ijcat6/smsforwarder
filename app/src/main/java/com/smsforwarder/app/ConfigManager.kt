@@ -80,6 +80,16 @@ object ConfigManager {
         return (0 until arr.length()).joinToString("\n\n") { arr.getString(it) }
     }
 
+    fun getLogList(context: Context): List<String> {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val arr = try {
+            JSONArray(sp.getString(KEY_LOGS, "[]"))
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return (0 until arr.length()).map { arr.getString(it) }
+    }
+
     @Synchronized
     fun clearLogs(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

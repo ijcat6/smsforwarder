@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.SmsForwarder" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#93C5FD</item>
+        <item name="colorOnPrimary">#0F295C</item>
+        <item name="colorPrimaryContainer">#1E3A8A</item>
+        <item name="colorOnPrimaryContainer">#DBEAFE</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
