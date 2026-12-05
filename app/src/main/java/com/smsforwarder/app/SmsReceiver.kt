@@ -21,11 +21,7 @@ class SmsReceiver : BroadcastReceiver() {
             grouped.getOrPut(sender) { StringBuilder() }.append(sms.messageBody.orEmpty())
         }
 
-        val slot = intent.getIntExtra(
-            "slot",
-            intent.getIntExtra("android.telephony.extra.SLOT_INDEX", -1)
-        )
-        val simTag = if (slot >= 0) "[卡${slot + 1}] " else ""
+        val slot = resolveSimSlot(intent)
 
         val appCtx = context.applicationContext
         val config = ConfigManager.load(appCtx)
@@ -36,7 +32,7 @@ class SmsReceiver : BroadcastReceiver() {
         executor.execute {
             try {
                 for ((sender, bodyBuilder) in grouped) {
-                    val title = "${simTag}短信: $sender"
+                    val title = SmsForwarder.formatTitle(config, slot, sender)
                     val body = bodyBuilder.toString()
                     val statuses = mutableListOf<String>()
 
@@ -57,6 +53,21 @@ class SmsReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    private fun resolveSimSlot(intent: Intent): Int {
+        val slotKeys = arrayOf(
+            "android.telephony.extra.SLOT_INDEX",
+            "slot",
+            "phone",
+            "simSlot",
+            "simId"
+        )
+        for (key in slotKeys) {
+            val value = intent.getIntExtra(key, -1)
+            if (value >= 0) return value
+        }
+        return -1
     }
 
     companion object {

@@ -7,6 +7,9 @@ import java.util.Date
 import java.util.Locale
 
 data class ForwardConfig(
+    val sim1Name: String = ConfigManager.DEFAULT_SIM1_NAME,
+    val sim2Name: String = ConfigManager.DEFAULT_SIM2_NAME,
+    val titleTemplate: String = ConfigManager.DEFAULT_TITLE_TEMPLATE,
     val gotifyEnabled: Boolean,
     val gotifyUrl: String,
     val gotifyToken: String,
@@ -19,6 +22,10 @@ data class ForwardConfig(
 )
 
 object ConfigManager {
+    const val DEFAULT_SIM1_NAME = "卡1"
+    const val DEFAULT_SIM2_NAME = "卡2"
+    const val DEFAULT_TITLE_TEMPLATE = "[{sim}] 短信: {sender}"
+
     private const val PREFS_NAME = "sms_forwarder_prefs"
     private const val KEY_LOGS = "recent_logs"
     private const val MAX_LOGS = 20
@@ -26,6 +33,9 @@ object ConfigManager {
     fun load(context: Context): ForwardConfig {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return ForwardConfig(
+            sim1Name = sp.getString("sim1_name", DEFAULT_SIM1_NAME).orEmpty().trim(),
+            sim2Name = sp.getString("sim2_name", DEFAULT_SIM2_NAME).orEmpty().trim(),
+            titleTemplate = sp.getString("title_template", DEFAULT_TITLE_TEMPLATE).orEmpty().trim(),
             gotifyEnabled = sp.getBoolean("gotify_enabled", false),
             gotifyUrl = sp.getString("gotify_url", "").orEmpty().trim(),
             gotifyToken = sp.getString("gotify_token", "").orEmpty().trim(),
@@ -40,6 +50,9 @@ object ConfigManager {
 
     fun save(context: Context, config: ForwardConfig) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("sim1_name", config.sim1Name.trim())
+            .putString("sim2_name", config.sim2Name.trim())
+            .putString("title_template", config.titleTemplate.trim())
             .putBoolean("gotify_enabled", config.gotifyEnabled)
             .putString("gotify_url", config.gotifyUrl.trim())
             .putString("gotify_token", config.gotifyToken.trim())
@@ -70,14 +83,8 @@ object ConfigManager {
     }
 
     fun getLogs(context: Context): String {
-        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val arr = try {
-            JSONArray(sp.getString(KEY_LOGS, "[]"))
-        } catch (_: Exception) {
-            return "暂无转发记录"
-        }
-        if (arr.length() == 0) return "暂无转发记录"
-        return (0 until arr.length()).joinToString("\n\n") { arr.getString(it) }
+        val list = getLogList(context)
+        return if (list.isEmpty()) "暂无转发记录" else list.joinToString("\n\n")
     }
 
     fun getLogList(context: Context): List<String> {

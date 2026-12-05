@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.chip.Chip
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.MaterialColors
@@ -82,6 +83,11 @@ class MainActivity : AppCompatActivity() {
     private fun loadUiFromConfig() {
         val cfg = ConfigManager.load(this)
 
+        binding.etSim1Name.setText(cfg.sim1Name)
+        binding.etSim2Name.setText(cfg.sim2Name)
+        binding.etTitleTemplate.setText(cfg.titleTemplate)
+        updateTitlePreview()
+
         binding.switchGotify.isChecked = cfg.gotifyEnabled
         binding.etGotifyUrl.setText(cfg.gotifyUrl)
         binding.etGotifyToken.setText(cfg.gotifyToken)
@@ -100,6 +106,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun readConfigFromUi(): ForwardConfig {
         return ForwardConfig(
+            sim1Name = binding.etSim1Name.text?.toString().orEmpty(),
+            sim2Name = binding.etSim2Name.text?.toString().orEmpty(),
+            titleTemplate = binding.etTitleTemplate.text?.toString().orEmpty(),
             gotifyEnabled = binding.switchGotify.isChecked,
             gotifyUrl = binding.etGotifyUrl.text?.toString().orEmpty(),
             gotifyToken = binding.etGotifyToken.text?.toString().orEmpty(),
@@ -113,6 +122,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindActions() {
+        // SIM 卡名与标题模板实时预览
+        binding.etSim1Name.doAfterTextChanged { updateTitlePreview() }
+        binding.etSim2Name.doAfterTextChanged { updateTitlePreview() }
+        binding.etTitleTemplate.doAfterTextChanged { updateTitlePreview() }
+
         // 通道开关联动折叠动画
         binding.switchGotify.setOnCheckedChangeListener { _, isChecked ->
             toggleChannelSection(binding.layoutGotifyFields, isChecked)
@@ -162,13 +176,14 @@ class MainActivity : AppCompatActivity() {
             binding.btnTest.isEnabled = false
             binding.btnTest.text = "发送中..."
             val appCtx = applicationContext
+            val testTitle = SmsForwarder.formatTitle(cfg, 0, "10086")
             testExecutor.execute {
                 val results = channels.map { ch ->
-                    val r = SmsForwarder.sendToChannel(cfg, ch, "短信转发测试", "通道连通性测试正常。")
+                    val r = SmsForwarder.sendToChannel(cfg, ch, testTitle, "通道连通性与自定义标题测试正常。")
                     "$ch: ${if (r.success) "成功" else "失败(${r.detail})"}"
                 }
                 val summary = results.joinToString(" | ")
-                ConfigManager.appendLog(appCtx, "手动测试 -> $summary")
+                ConfigManager.appendLog(appCtx, "手动测试 [$testTitle] -> $summary")
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     binding.btnTest.isEnabled = true
@@ -184,6 +199,13 @@ class MainActivity : AppCompatActivity() {
             renderLogs()
             showHint("日志已清空")
         }
+    }
+
+    private fun updateTitlePreview() {
+        val cfg = readConfigFromUi()
+        val sim1Preview = SmsForwarder.formatTitle(cfg, 0, "10086")
+        val sim2Preview = SmsForwarder.formatTitle(cfg, 1, "10010")
+        binding.tvTitlePreview.text = "效果预览：\n卡1 → $sim1Preview\n卡2 → $sim2Preview"
     }
 
     private fun toggleChannelSection(section: View, expand: Boolean) {
@@ -278,7 +300,6 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp10, 0, dp10)
             }
 
-            // 拆分时间前缀 [MM-dd HH:mm:ss] 与正文，增强层次感
             val closeBracket = raw.indexOf(']')
             val timePart = if (raw.startsWith("[") && closeBracket > 0) {
                 raw.substring(1, closeBracket)

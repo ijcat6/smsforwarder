@@ -16,6 +16,21 @@ object SmsForwarder {
 
     data class ChannelOutcome(val channel: String, val success: Boolean, val detail: String)
 
+    fun formatTitle(config: ForwardConfig, slot: Int, sender: String): String {
+        val simName = when (slot) {
+            0 -> config.sim1Name.ifBlank { ConfigManager.DEFAULT_SIM1_NAME }
+            1 -> config.sim2Name.ifBlank { ConfigManager.DEFAULT_SIM2_NAME }
+            in 2..Int.MAX_VALUE -> "卡${slot + 1}"
+            else -> "未知卡"
+        }
+        val slotNum = if (slot >= 0) (slot + 1).toString() else "?"
+        val template = config.titleTemplate.ifBlank { ConfigManager.DEFAULT_TITLE_TEMPLATE }
+        return template
+            .replace("{sim}", simName)
+            .replace("{slot}", slotNum)
+            .replace("{sender}", sender)
+    }
+
     fun sendToChannel(
         config: ForwardConfig,
         channel: String,
@@ -64,7 +79,6 @@ object SmsForwarder {
     }
 
     private fun sendNtfy(topicUrl: String, token: String, title: String, body: String): ChannelOutcome {
-        // RFC 2047 编码，确保中文标题在所有 ntfy 版本与反向代理下不乱码
         val encodedTitle = "=?UTF-8?B?" +
             Base64.encodeToString(title.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP) + "?="
 
