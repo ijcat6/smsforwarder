@@ -1,10 +1,7 @@
 package com.smsforwarder.app
 
 import android.Manifest
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -22,43 +19,30 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.work.WorkManager
 import com.google.android.material.chip.Chip
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.divider.MaterialDividerItemDecoration
-import com.google.android.material.slider.Slider
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayoutMediator
 import com.smsforwarder.app.databinding.ActivityMainBinding
-import com.smsforwarder.app.databinding.PageBatteryBinding
 import com.smsforwarder.app.databinding.PageChannelsBinding
 import com.smsforwarder.app.databinding.PageOverviewBinding
-import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var overviewBinding: PageOverviewBinding
-    private lateinit var batteryBinding: PageBatteryBinding
     private lateinit var channelsBinding: PageChannelsBinding
 
     private val logAdapter = LogAdapter()
     private val testExecutor = Executors.newSingleThreadExecutor()
-    private var lastSnapshot: BatterySnapshot? = null
 
     private val smsPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { refreshOverview() }
-
-    // 仅在前台可见时监听电量变化，退到后台自动注销，零耗电
-    private val foregroundBatteryReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
-                updateLiveBatteryUi(BatteryMonitor.parseIntent(intent))
-            }
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
@@ -68,7 +52,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         overviewBinding = PageOverviewBinding.inflate(layoutInflater)
-        batteryBinding = PageBatteryBinding.inflate(layoutInflater)
         channelsBinding = PageChannelsBinding.inflate(layoutInflater)
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootLayout) { v, insets ->
@@ -79,24 +62,16 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
+        // 自动清理旧版 1.1.0 可能遗留的后台电量定时任务，确保零后台唤醒
+        WorkManager.getInstance(applicationContext).apply {
+            cancelUniqueWork("battery_monitor_periodic")
+            cancelUniqueWork("battery_monitor_charging_poll")
+        }
+
         setupPagerAndTabs()
         setupLogsList()
         loadUiFromConfig()
         bindActions()
-
-        // 首次打开时确保后台电量调度与配置同步
-        BatteryMonitor.syncSchedule(this)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        ContextCompat.registerReceiver(
-            this,
-            foregroundBatteryReceiver,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-        BatteryMonitor.readSnapshot(this)?.let { updateLiveBatteryUi(it) }
     }
 
     override fun onResume() {
@@ -105,23 +80,14 @@ class MainActivity : AppCompatActivity() {
         refreshLogs()
     }
 
-    override fun onStop() {
-        super.onStop()
-        try {
-            unregisterReceiver(foregroundBatteryReceiver)
-        } catch (_: Exception) {
-        }
-    }
-
     private fun setupPagerAndTabs() {
-        val pages = listOf(overviewBinding.root, batteryBinding.root, channelsBinding.root)
+        val pages = listOf(overviewBinding.root, channelsBinding.root)
         binding.viewPager.adapter = PagesAdapter(pages)
-        binding.viewPager.offscreenPageLimit = 2
+        binding.viewPager.offscreenPageLimit = 1
 
-        val tabTitles = arrayOf("概览", "电量", "通道")
+        val tabTitles = arrayOf("运行概览", "通道设置")
         val tabIcons = intArrayOf(
             R.drawable.ic_tab_overview,
-            R.drawable.ic_tab_battery,
             R.drawable.ic_tab_channels
         )
 
@@ -146,22 +112,6 @@ class MainActivity : AppCompatActivity() {
     private fun loadUiFromConfig() {
         val cfg = ConfigManager.load(this)
 
-        // 电量设置页
-        batteryBinding.switchBatteryMonitor.isChecked = cfg.batteryEnabled
-        batteryBinding.layoutBatteryFields.visibility = if (cfg.batteryEnabled) View.VISIBLE else View.GONE
-        batteryBinding.etDeviceName.setText(cfg.deviceName)
-
-        batteryBinding.switchBatteryHigh.isChecked = cfg.batteryHighEnabled
-        batteryBinding.sliderBatteryHigh.value = cfg.batteryHighThreshold.coerceIn(50, 100).toFloat()
-        batteryBinding.sliderBatteryHigh.isEnabled = cfg.batteryHighEnabled
-        batteryBinding.tvHighValue.text = "≥ ${cfg.batteryHighThreshold}%"
-
-        batteryBinding.switchBatteryLow.isChecked = cfg.batteryLowEnabled
-        batteryBinding.sliderBatteryLow.value = cfg.batteryLowThreshold.coerceIn(5, 50).toFloat()
-        batteryBinding.sliderBatteryLow.isEnabled = cfg.batteryLowEnabled
-        batteryBinding.tvLowValue.text = "≤ ${cfg.batteryLowThreshold}%"
-
-        // 通道设置页
         channelsBinding.etSim1Name.setText(cfg.sim1Name)
         channelsBinding.etSim2Name.setText(cfg.sim2Name)
         channelsBinding.etTitleTemplate.setText(cfg.titleTemplate)
@@ -188,12 +138,6 @@ class MainActivity : AppCompatActivity() {
             sim1Name = channelsBinding.etSim1Name.text?.toString().orEmpty(),
             sim2Name = channelsBinding.etSim2Name.text?.toString().orEmpty(),
             titleTemplate = channelsBinding.etTitleTemplate.text?.toString().orEmpty(),
-            deviceName = batteryBinding.etDeviceName.text?.toString().orEmpty(),
-            batteryEnabled = batteryBinding.switchBatteryMonitor.isChecked,
-            batteryHighEnabled = batteryBinding.switchBatteryHigh.isChecked,
-            batteryHighThreshold = batteryBinding.sliderBatteryHigh.value.toInt(),
-            batteryLowEnabled = batteryBinding.switchBatteryLow.isChecked,
-            batteryLowThreshold = batteryBinding.sliderBatteryLow.value.toInt(),
             gotifyEnabled = channelsBinding.switchGotify.isChecked,
             gotifyUrl = channelsBinding.etGotifyUrl.text?.toString().orEmpty(),
             gotifyToken = channelsBinding.etGotifyToken.text?.toString().orEmpty(),
@@ -207,12 +151,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindActions() {
-        // 概览页跳转快捷入口
-        overviewBinding.cardBatteryOverview.setOnClickListener {
-            binding.viewPager.setCurrentItem(1, true)
-        }
         val jumpToChannels = View.OnClickListener {
-            binding.viewPager.setCurrentItem(2, true)
+            binding.viewPager.setCurrentItem(1, true)
         }
         overviewBinding.chipGotify.setOnClickListener(jumpToChannels)
         overviewBinding.chipNtfy.setOnClickListener(jumpToChannels)
@@ -233,39 +173,6 @@ class MainActivity : AppCompatActivity() {
             showHint("日志已清空")
         }
 
-        // 电量页交互（拖动滑块时临时禁用 ViewPager2 滑动防误触）
-        val sliderTouchGuard = object : Slider.OnSliderTouchListener {
-            override fun onStartTrackingTouch(slider: Slider) {
-                binding.viewPager.isUserInputEnabled = false
-            }
-
-            override fun onStopTrackingTouch(slider: Slider) {
-                binding.viewPager.isUserInputEnabled = true
-            }
-        }
-        batteryBinding.sliderBatteryHigh.addOnSliderTouchListener(sliderTouchGuard)
-        batteryBinding.sliderBatteryLow.addOnSliderTouchListener(sliderTouchGuard)
-
-        batteryBinding.switchBatteryMonitor.setOnCheckedChangeListener { _, isChecked ->
-            toggleCardSection(batteryBinding.cardBatterySettings, batteryBinding.layoutBatteryFields, isChecked)
-        }
-        batteryBinding.switchBatteryHigh.setOnCheckedChangeListener { _, isChecked ->
-            batteryBinding.sliderBatteryHigh.isEnabled = isChecked
-        }
-        batteryBinding.switchBatteryLow.setOnCheckedChangeListener { _, isChecked ->
-            batteryBinding.sliderBatteryLow.isEnabled = isChecked
-        }
-        batteryBinding.sliderBatteryHigh.addOnChangeListener { _, value, _ ->
-            batteryBinding.tvHighValue.text = "≥ ${value.toInt()}%"
-        }
-        batteryBinding.sliderBatteryLow.addOnChangeListener { _, value, _ ->
-            batteryBinding.tvLowValue.text = "≤ ${value.toInt()}%"
-        }
-
-        batteryBinding.btnBatterySave.setOnClickListener { saveAllAndSync("电量监测设置已保存") }
-        batteryBinding.btnBatteryTest.setOnClickListener { sendBatteryTest() }
-
-        // 通道页交互
         channelsBinding.etSim1Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etSim2Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etTitleTemplate.doAfterTextChanged { updateTitlePreview() }
@@ -280,35 +187,12 @@ class MainActivity : AppCompatActivity() {
             toggleCardSection(channelsBinding.cardFeishu, channelsBinding.layoutFeishuFields, isChecked)
         }
 
-        channelsBinding.btnSave.setOnClickListener { saveAllAndSync("通道配置已保存") }
-        channelsBinding.btnTest.setOnClickListener { sendSmsTest() }
-    }
-
-    private fun saveAllAndSync(hint: String) {
-        val oldCfg = ConfigManager.load(this)
-        val newCfg = readConfigFromUi()
-        ConfigManager.save(this, newCfg)
-
-        // 若修改了阈值或重新开启规则，重置对应的防重标记
-        val oldState = ConfigManager.loadBatteryState(this)
-        val resetHigh = oldCfg.batteryHighThreshold != newCfg.batteryHighThreshold ||
-            (!oldCfg.batteryHighEnabled && newCfg.batteryHighEnabled)
-        val resetLow = oldCfg.batteryLowThreshold != newCfg.batteryLowThreshold ||
-            (!oldCfg.batteryLowEnabled && newCfg.batteryLowEnabled)
-        if (resetHigh || resetLow) {
-            ConfigManager.saveBatteryState(
-                this,
-                BatteryNotifyState(
-                    highNotified = if (resetHigh) false else oldState.highNotified,
-                    lowNotified = if (resetLow) false else oldState.lowNotified
-                )
-            )
+        channelsBinding.btnSave.setOnClickListener {
+            ConfigManager.save(this, readConfigFromUi())
+            refreshOverview()
+            showHint("通道配置已保存")
         }
-
-        BatteryMonitor.syncSchedule(this)
-        refreshOverview()
-        lastSnapshot?.let { updateLiveBatteryUi(it) }
-        showHint(hint)
+        channelsBinding.btnTest.setOnClickListener { sendSmsTest() }
     }
 
     private fun sendSmsTest() {
@@ -341,46 +225,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendBatteryTest() {
-        val cfg = readConfigFromUi()
-        ConfigManager.save(this, cfg)
-        BatteryMonitor.syncSchedule(this)
-        val channels = SmsForwarder.enabledChannels(cfg)
-        if (channels.isEmpty()) {
-            showHint("请先在「通道」页启用并填写至少一个推送通道")
-            binding.viewPager.setCurrentItem(2, true)
-            return
-        }
-
-        batteryBinding.btnBatteryTest.isEnabled = false
-        batteryBinding.btnBatteryTest.text = "发送中..."
-        val appCtx = applicationContext
-        val snap = lastSnapshot ?: BatteryMonitor.readSnapshot(this)
-        val device = cfg.deviceName.ifBlank { ConfigManager.defaultDeviceName() }
-        val level = snap?.level ?: 0
-        val status = snap?.statusText ?: "未知"
-        val temp = String.format(Locale.US, "%.1f°C", snap?.temperatureC ?: 0f)
-        val title = "[$device] 电量测试 ${level}%"
-        val body = "当前电量：${level}%（$status）\n电池温度：$temp\n" +
-            "已设规则：充电≥${cfg.batteryHighThreshold}% / 放电≤${cfg.batteryLowThreshold}%"
-
-        testExecutor.execute {
-            val results = channels.map { ch ->
-                val r = SmsForwarder.sendToChannel(cfg, ch, title, body)
-                "$ch: ${if (r.success) "成功" else "失败(${r.detail})"}"
-            }
-            val summary = results.joinToString(" | ")
-            ConfigManager.appendLog(appCtx, "电量测试 [$title] -> $summary")
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                batteryBinding.btnBatteryTest.isEnabled = true
-                batteryBinding.btnBatteryTest.text = "测试电量推送"
-                refreshLogs()
-                showHint(summary, Snackbar.LENGTH_LONG)
-            }
-        }
-    }
-
     private fun updateTitlePreview() {
         val sim1 = channelsBinding.etSim1Name.text?.toString().orEmpty()
         val sim2 = channelsBinding.etSim2Name.text?.toString().orEmpty()
@@ -388,30 +232,6 @@ class MainActivity : AppCompatActivity() {
         val p1 = SmsForwarder.formatTitle(sim1, sim2, tpl, 0, "10086")
         val p2 = SmsForwarder.formatTitle(sim1, sim2, tpl, 1, "10010")
         channelsBinding.tvTitlePreview.text = "效果预览：\n卡1 → $p1\n卡2 → $p2"
-    }
-
-    private fun updateLiveBatteryUi(snap: BatterySnapshot) {
-        lastSnapshot = snap
-        val cfg = ConfigManager.load(this)
-        val tempStr = String.format(Locale.US, "%.1f°C", snap.temperatureC)
-        val ruleSummary = if (!cfg.batteryEnabled) {
-            "监测未开启（点此配置）"
-        } else {
-            val parts = mutableListOf<String>()
-            if (cfg.batteryHighEnabled) parts.add("充≥${cfg.batteryHighThreshold}%")
-            if (cfg.batteryLowEnabled) parts.add("放≤${cfg.batteryLowThreshold}%")
-            if (parts.isEmpty()) "未启用阈值" else "监测中 · ${parts.joinToString(" / ")}"
-        }
-
-        // 概览页速览卡
-        overviewBinding.tvOverviewBatteryLevel.text = "${snap.level}%"
-        overviewBinding.tvOverviewBatteryDesc.text = "${snap.statusText} · $tempStr\n$ruleSummary"
-        overviewBinding.progressOverviewBattery.setProgressCompat(snap.level, true)
-
-        // 电量页主面板
-        batteryBinding.tvLiveBatteryPct.text = "${snap.level}%"
-        batteryBinding.tvLiveBatteryMeta.text = "${snap.statusText} · 温度 $tempStr"
-        batteryBinding.progressLiveBattery.setProgressCompat(snap.level, true)
     }
 
     private fun toggleCardSection(card: ViewGroup, section: View, expand: Boolean) {
@@ -465,11 +285,10 @@ class MainActivity : AppCompatActivity() {
             }
             activeChannels.isEmpty() -> {
                 overviewBinding.tvSummaryTitle.text = "尚未配置转发通道"
-                overviewBinding.tvSummaryDesc.text = "左滑或切换到「通道」页启用至少一个推送目标"
+                overviewBinding.tvSummaryDesc.text = "左滑或切换到「通道设置」启用至少一个推送目标"
             }
             else -> {
-                val extra = if (cfg.batteryEnabled) " · 电量监测已开启" else ""
-                overviewBinding.tvSummaryTitle.text = "服务已就绪$extra"
+                overviewBinding.tvSummaryTitle.text = "转发服务已就绪"
                 overviewBinding.tvSummaryDesc.text = "已启用 ${activeChannels.size} 个推送通道，左右滑动可切换设置页"
             }
         }

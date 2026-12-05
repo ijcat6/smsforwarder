@@ -14,7 +14,7 @@
         android:background="?attr/colorSurface"
         app:subtitle="事件驱动 · 后台零常驻"
         app:subtitleTextAppearance="?attr/textAppearanceBodySmall"
-        app:title="短信与电量助手"
+        app:title="短信转发"
         app:titleTextAppearance="?attr/textAppearanceTitleLarge" />
 
     <com.google.android.material.tabs.TabLayout
