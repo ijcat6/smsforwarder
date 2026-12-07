@@ -62,7 +62,6 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // 自动清理旧版 1.1.0 可能遗留的后台电量定时任务，确保零后台唤醒
         WorkManager.getInstance(applicationContext).apply {
             cancelUniqueWork("battery_monitor_periodic")
             cancelUniqueWork("battery_monitor_charging_poll")
@@ -117,6 +116,15 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.etTitleTemplate.setText(cfg.titleTemplate)
         updateTitlePreview()
 
+        val checkedFilterId = when (cfg.filterMode) {
+            ConfigManager.FILTER_INCLUDE -> R.id.btn_filter_include
+            ConfigManager.FILTER_EXCLUDE -> R.id.btn_filter_exclude
+            else -> R.id.btn_filter_off
+        }
+        channelsBinding.toggleFilterMode.check(checkedFilterId)
+        channelsBinding.etFilterKeywords.setText(cfg.filterKeywords)
+        updateFilterUi(checkedFilterId, animate = false)
+
         channelsBinding.switchGotify.isChecked = cfg.gotifyEnabled
         channelsBinding.etGotifyUrl.setText(cfg.gotifyUrl)
         channelsBinding.etGotifyToken.setText(cfg.gotifyToken)
@@ -134,10 +142,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun readConfigFromUi(): ForwardConfig {
+        val filterMode = when (channelsBinding.toggleFilterMode.checkedButtonId) {
+            R.id.btn_filter_include -> ConfigManager.FILTER_INCLUDE
+            R.id.btn_filter_exclude -> ConfigManager.FILTER_EXCLUDE
+            else -> ConfigManager.FILTER_OFF
+        }
         return ForwardConfig(
             sim1Name = channelsBinding.etSim1Name.text?.toString().orEmpty(),
             sim2Name = channelsBinding.etSim2Name.text?.toString().orEmpty(),
             titleTemplate = channelsBinding.etTitleTemplate.text?.toString().orEmpty(),
+            filterMode = filterMode,
+            filterKeywords = channelsBinding.etFilterKeywords.text?.toString().orEmpty(),
             gotifyEnabled = channelsBinding.switchGotify.isChecked,
             gotifyUrl = channelsBinding.etGotifyUrl.text?.toString().orEmpty(),
             gotifyToken = channelsBinding.etGotifyToken.text?.toString().orEmpty(),
@@ -177,6 +192,11 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.etSim2Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etTitleTemplate.doAfterTextChanged { updateTitlePreview() }
 
+        channelsBinding.toggleFilterMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            updateFilterUi(checkedId, animate = true)
+        }
+
         channelsBinding.switchGotify.setOnCheckedChangeListener { _, isChecked ->
             toggleCardSection(channelsBinding.cardGotify, channelsBinding.layoutGotifyFields, isChecked)
         }
@@ -190,9 +210,23 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.btnSave.setOnClickListener {
             ConfigManager.save(this, readConfigFromUi())
             refreshOverview()
-            showHint("通道配置已保存")
+            showHint("配置已保存")
         }
         channelsBinding.btnTest.setOnClickListener { sendSmsTest() }
+    }
+
+    private fun updateFilterUi(checkedId: Int, animate: Boolean) {
+        val showFields = checkedId != R.id.btn_filter_off
+        channelsBinding.tvFilterHint.text = when (checkedId) {
+            R.id.btn_filter_include -> "白名单模式：仅转发包含下方任一关键词的短信（留空则全部转发）"
+            R.id.btn_filter_exclude -> "黑名单模式：包含下方任一关键词的短信将被拦截不转发"
+            else -> ""
+        }
+        if (animate) {
+            toggleCardSection(channelsBinding.cardFilter, channelsBinding.layoutFilterFields, showFields)
+        } else {
+            channelsBinding.layoutFilterFields.visibility = if (showFields) View.VISIBLE else View.GONE
+        }
     }
 
     private fun sendSmsTest() {
@@ -288,7 +322,14 @@ class MainActivity : AppCompatActivity() {
                 overviewBinding.tvSummaryDesc.text = "左滑或切换到「通道设置」启用至少一个推送目标"
             }
             else -> {
-                overviewBinding.tvSummaryTitle.text = "转发服务已就绪"
+                val keywordCount = SmsForwarder.parseKeywords(cfg.filterKeywords).size
+                val filterTag = when {
+                    keywordCount == 0 -> ""
+                    cfg.filterMode == ConfigManager.FILTER_INCLUDE -> " · 白名单($keywordCount)"
+                    cfg.filterMode == ConfigManager.FILTER_EXCLUDE -> " · 黑名单($keywordCount)"
+                    else -> ""
+                }
+                overviewBinding.tvSummaryTitle.text = "转发服务已就绪$filterTag"
                 overviewBinding.tvSummaryDesc.text = "已启用 ${activeChannels.size} 个推送通道，左右滑动可切换设置页"
             }
         }

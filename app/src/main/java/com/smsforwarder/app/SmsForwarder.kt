@@ -16,6 +16,41 @@ object SmsForwarder {
     const val CHANNEL_FEISHU = "feishu"
 
     data class ChannelOutcome(val channel: String, val success: Boolean, val detail: String)
+    data class FilterResult(val allow: Boolean, val reason: String = "")
+
+    fun parseKeywords(raw: String): List<String> {
+        return raw.split('\n', '\r', ',', '，', ';', '；')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    fun evaluateFilter(config: ForwardConfig, sender: String, body: String): FilterResult {
+        if (config.filterMode == ConfigManager.FILTER_OFF) return FilterResult(true)
+        val keywords = parseKeywords(config.filterKeywords)
+        if (keywords.isEmpty()) return FilterResult(true)
+
+        val target = "$sender\n$body"
+        val matched = keywords.firstOrNull { target.contains(it, ignoreCase = true) }
+
+        return when (config.filterMode) {
+            ConfigManager.FILTER_INCLUDE -> {
+                if (matched != null) {
+                    FilterResult(true, "命中白名单:$matched")
+                } else {
+                    FilterResult(false, "未命中白名单")
+                }
+            }
+            ConfigManager.FILTER_EXCLUDE -> {
+                if (matched != null) {
+                    FilterResult(false, "命中黑名单:$matched")
+                } else {
+                    FilterResult(true)
+                }
+            }
+            else -> FilterResult(true)
+        }
+    }
 
     fun formatTitle(config: ForwardConfig, slot: Int, sender: String): String {
         return formatTitle(config.sim1Name, config.sim2Name, config.titleTemplate, slot, sender)
@@ -42,9 +77,6 @@ object SmsForwarder {
             .replace("{sender}", sender)
     }
 
-    /**
-     * 统一分发到所有已启用通道，单个通道失败时自动派发 WorkManager 断网补发任务
-     */
     fun dispatchAll(
         context: Context,
         config: ForwardConfig,

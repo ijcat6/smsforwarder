@@ -10,6 +10,8 @@ data class ForwardConfig(
     val sim1Name: String = ConfigManager.DEFAULT_SIM1_NAME,
     val sim2Name: String = ConfigManager.DEFAULT_SIM2_NAME,
     val titleTemplate: String = ConfigManager.DEFAULT_TITLE_TEMPLATE,
+    val filterMode: String = ConfigManager.FILTER_OFF,
+    val filterKeywords: String = "",
     val gotifyEnabled: Boolean = false,
     val gotifyUrl: String = "",
     val gotifyToken: String = "",
@@ -26,6 +28,10 @@ object ConfigManager {
     const val DEFAULT_SIM2_NAME = "卡2"
     const val DEFAULT_TITLE_TEMPLATE = "[{sim}] 短信: {sender}"
 
+    const val FILTER_OFF = "off"
+    const val FILTER_INCLUDE = "include"
+    const val FILTER_EXCLUDE = "exclude"
+
     private const val PREFS_NAME = "sms_forwarder_prefs"
     private const val KEY_LOGS = "recent_logs"
     private const val MAX_LOGS = 20
@@ -36,10 +42,14 @@ object ConfigManager {
     fun load(context: Context): ForwardConfig {
         cachedConfig?.let { return it }
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawMode = sp.getString("filter_mode", FILTER_OFF).orEmpty()
+        val safeMode = if (rawMode in setOf(FILTER_OFF, FILTER_INCLUDE, FILTER_EXCLUDE)) rawMode else FILTER_OFF
         val cfg = ForwardConfig(
             sim1Name = sp.getString("sim1_name", DEFAULT_SIM1_NAME).orEmpty().trim(),
             sim2Name = sp.getString("sim2_name", DEFAULT_SIM2_NAME).orEmpty().trim(),
             titleTemplate = sp.getString("title_template", DEFAULT_TITLE_TEMPLATE).orEmpty().trim(),
+            filterMode = safeMode,
+            filterKeywords = sp.getString("filter_keywords", "").orEmpty().trim(),
             gotifyEnabled = sp.getBoolean("gotify_enabled", false),
             gotifyUrl = sp.getString("gotify_url", "").orEmpty().trim(),
             gotifyToken = sp.getString("gotify_token", "").orEmpty().trim(),
@@ -56,10 +66,17 @@ object ConfigManager {
 
     @Synchronized
     fun save(context: Context, config: ForwardConfig) {
+        val safeMode = if (config.filterMode in setOf(FILTER_OFF, FILTER_INCLUDE, FILTER_EXCLUDE)) {
+            config.filterMode
+        } else {
+            FILTER_OFF
+        }
         val normalized = config.copy(
             sim1Name = config.sim1Name.trim(),
             sim2Name = config.sim2Name.trim(),
             titleTemplate = config.titleTemplate.trim(),
+            filterMode = safeMode,
+            filterKeywords = config.filterKeywords.trim(),
             gotifyUrl = config.gotifyUrl.trim(),
             gotifyToken = config.gotifyToken.trim(),
             ntfyUrl = config.ntfyUrl.trim(),
@@ -72,6 +89,8 @@ object ConfigManager {
             .putString("sim1_name", normalized.sim1Name)
             .putString("sim2_name", normalized.sim2Name)
             .putString("title_template", normalized.titleTemplate)
+            .putString("filter_mode", normalized.filterMode)
+            .putString("filter_keywords", normalized.filterKeywords)
             .putBoolean("gotify_enabled", normalized.gotifyEnabled)
             .putString("gotify_url", normalized.gotifyUrl)
             .putString("gotify_token", normalized.gotifyToken)

@@ -29,8 +29,15 @@ class SmsReceiver : BroadcastReceiver() {
         executor.execute {
             try {
                 for ((sender, bodyBuilder) in grouped) {
+                    val body = bodyBuilder.toString()
                     val title = SmsForwarder.formatTitle(config, slot, sender)
-                    SmsForwarder.dispatchAll(appCtx, config, title, bodyBuilder.toString())
+                    val filter = SmsForwarder.evaluateFilter(config, sender, body)
+                    if (!filter.allow) {
+                        val preview = body.replace("\n", " ").take(48)
+                        ConfigManager.appendLog(appCtx, "已过滤(${filter.reason}) $title\n$preview")
+                        continue
+                    }
+                    SmsForwarder.dispatchAll(appCtx, config, title, body)
                 }
             } finally {
                 pendingResult.finish()
