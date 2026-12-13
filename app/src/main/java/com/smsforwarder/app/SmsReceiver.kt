@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 class SmsReceiver : BroadcastReceiver() {
 
@@ -23,25 +25,38 @@ class SmsReceiver : BroadcastReceiver() {
         val slot = resolveSimSlot(intent)
         val appCtx = context.applicationContext
         val config = ConfigManager.load(appCtx)
-        if (SmsForwarder.enabledChannels(config).isEmpty()) return
+        if (!SmsForwarder.isGotifyReady(config)) return
 
         val pendingResult = goAsync()
-        executor.execute {
-            try {
-                for ((sender, bodyBuilder) in grouped) {
-                    val body = bodyBuilder.toString()
-                    val title = SmsForwarder.formatTitle(config, slot, sender)
-                    val filter = SmsForwarder.evaluateFilter(config, sender, body)
-                    if (!filter.allow) {
-                        val preview = body.replace("\n", " ").take(48)
-                        ConfigManager.appendLog(appCtx, "已过滤(${filter.reason}) $title\n$preview")
-                        continue
+        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
+
+        try {
+            executor.execute {
+                try {
+                    for ((sender, bodyBuilder) in grouped) {
+                        val body = bodyBuilder.toString()
+                        val title = SmsForwarder.formatTitle(config, slot, sender)
+                        val filter = SmsForwarder.evaluateFilter(config, sender, body)
+                        if (!filter.allow) {
+                            val preview = body.replace("\n", " ").take(48)
+                            ConfigManager.appendLog(appCtx, "已过滤(${filter.reason}) $title\n$preview")
+                            continue
+                        }
+
+                        if (System.nanoTime() >= deadlineNs) {
+                            ForwardWorker.enqueueRetry(appCtx, title, body)
+                            val preview = body.replace("\n", " ").take(48)
+                            ConfigManager.appendLog(appCtx, "$title -> 转后台补发\n$preview")
+                        } else {
+                            SmsForwarder.dispatch(appCtx, config, title, body)
+                        }
                     }
-                    SmsForwarder.dispatchAll(appCtx, config, title, body)
+                } finally {
+                    pendingResult.finish()
                 }
-            } finally {
-                pendingResult.finish()
             }
+        } catch (_: Exception) {
+            pendingResult.finish()
         }
     }
 
@@ -61,6 +76,15 @@ class SmsReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        private val executor = Executors.newSingleThreadExecutor()
+        // 空闲 15 秒自动回收线程，降低静默期内存与调度开销
+        private val executor = ThreadPoolExecutor(
+            1,
+            1,
+            15L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue()
+        ).apply {
+            allowCoreThreadTimeOut(true)
+        }
     }
 }

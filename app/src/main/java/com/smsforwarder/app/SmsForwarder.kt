@@ -1,22 +1,37 @@
 package com.smsforwarder.app
 
 import android.content.Context
-import android.util.Base64
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import org.json.JSONObject
-import java.io.OutputStreamWriter
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
 import java.net.URL
 import java.nio.charset.StandardCharsets
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 object SmsForwarder {
-    const val CHANNEL_GOTIFY = "gotify"
-    const val CHANNEL_NTFY = "ntfy"
-    const val CHANNEL_FEISHU = "feishu"
+    const val FAST_CONNECT_TIMEOUT_MS = 3500
+    const val FAST_READ_TIMEOUT_MS = 4000
+    const val WORKER_CONNECT_TIMEOUT_MS = 10000
+    const val WORKER_READ_TIMEOUT_MS = 10000
 
-    data class ChannelOutcome(val channel: String, val success: Boolean, val detail: String)
+    data class SendResult(val success: Boolean, val retryable: Boolean, val detail: String)
     data class FilterResult(val allow: Boolean, val reason: String = "")
+
+    fun isGotifyReady(config: ForwardConfig): Boolean {
+        return config.gotifyEnabled &&
+            config.gotifyUrl.isNotBlank() &&
+            config.gotifyToken.isNotBlank()
+    }
+
+    fun isNetworkAvailable(context: Context): Boolean {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
 
     fun parseKeywords(raw: String): List<String> {
         return raw.split('\n', '\r', ',', '，', ';', '；')
@@ -77,140 +92,103 @@ object SmsForwarder {
             .replace("{sender}", sender)
     }
 
-    fun dispatchAll(
-        context: Context,
-        config: ForwardConfig,
-        title: String,
-        body: String
-    ): List<ChannelOutcome> {
-        val channels = enabledChannels(config)
-        if (channels.isEmpty()) return emptyList()
-
+    /**
+     * 广播快路径分发：离线直接入队补发，在线尝试极速直发，仅对可恢复错误调度 WorkManager
+     */
+    fun dispatch(context: Context, config: ForwardConfig, title: String, body: String) {
+        if (!isGotifyReady(config)) return
         val appCtx = context.applicationContext
-        val outcomes = mutableListOf<ChannelOutcome>()
-        val statuses = mutableListOf<String>()
-
-        for (ch in channels) {
-            val outcome = sendToChannel(config, ch, title, body)
-            outcomes.add(outcome)
-            if (outcome.success) {
-                statuses.add("$ch:OK")
-            } else {
-                statuses.add("$ch:重试中")
-                ForwardWorker.enqueueRetry(appCtx, ch, title, body)
-            }
-        }
-
         val preview = body.replace("\n", " ").take(48)
-        ConfigManager.appendLog(appCtx, "$title -> ${statuses.joinToString(", ")}\n$preview")
-        return outcomes
-    }
 
-    fun sendToChannel(
-        config: ForwardConfig,
-        channel: String,
-        title: String,
-        body: String
-    ): ChannelOutcome {
-        return try {
-            when (channel) {
-                CHANNEL_GOTIFY -> sendGotify(config.gotifyUrl, config.gotifyToken, title, body)
-                CHANNEL_NTFY -> sendNtfy(config.ntfyUrl, config.ntfyToken, title, body)
-                CHANNEL_FEISHU -> sendFeishu(config.feishuUrl, config.feishuSecret, title, body)
-                else -> ChannelOutcome(channel, false, "未知通道")
+        if (!isNetworkAvailable(appCtx)) {
+            ForwardWorker.enqueueRetry(appCtx, title, body)
+            ConfigManager.appendLog(appCtx, "$title -> 离线，已入队补发\n$preview")
+            return
+        }
+
+        val result = sendGotify(
+            config = config,
+            title = title,
+            body = body,
+            connectTimeoutMs = FAST_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = FAST_READ_TIMEOUT_MS
+        )
+
+        when {
+            result.success -> {
+                ConfigManager.appendLog(appCtx, "$title -> OK\n$preview")
             }
-        } catch (e: Exception) {
-            ChannelOutcome(channel, false, e.message ?: e.javaClass.simpleName)
+            result.retryable -> {
+                ForwardWorker.enqueueRetry(appCtx, title, body)
+                ConfigManager.appendLog(appCtx, "$title -> 重试中(${result.detail})\n$preview")
+            }
+            else -> {
+                ConfigManager.appendLog(appCtx, "$title -> 失败(${result.detail})\n$preview")
+            }
         }
     }
 
-    fun enabledChannels(config: ForwardConfig): List<String> {
-        val list = mutableListOf<String>()
-        if (config.gotifyEnabled && config.gotifyUrl.isNotBlank() && config.gotifyToken.isNotBlank()) {
-            list.add(CHANNEL_GOTIFY)
+    fun sendGotify(
+        config: ForwardConfig,
+        title: String,
+        body: String,
+        connectTimeoutMs: Int = WORKER_CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = WORKER_READ_TIMEOUT_MS
+    ): SendResult {
+        val baseUrl = config.gotifyUrl.trim()
+        val token = config.gotifyToken.trim()
+        if (baseUrl.isBlank() || token.isBlank()) {
+            return SendResult(success = false, retryable = false, detail = "未配置服务器地址或 Token")
         }
-        if (config.ntfyEnabled && config.ntfyUrl.isNotBlank()) {
-            list.add(CHANNEL_NTFY)
+        if (!baseUrl.startsWith("http://", ignoreCase = true) &&
+            !baseUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return SendResult(success = false, retryable = false, detail = "地址需以 http:// 或 https:// 开头")
         }
-        if (config.feishuEnabled && config.feishuUrl.isNotBlank()) {
-            list.add(CHANNEL_FEISHU)
-        }
-        return list
-    }
 
-    private fun sendGotify(baseUrl: String, token: String, title: String, body: String): ChannelOutcome {
         val endpoint = "${baseUrl.trimEnd('/')}/message"
-        val json = JSONObject()
+        val bodyBytes = JSONObject()
             .put("title", title)
             .put("message", body)
             .put("priority", 5)
             .toString()
+            .toByteArray(StandardCharsets.UTF_8)
 
-        val headers = mapOf(
-            "Content-Type" to "application/json; charset=utf-8",
-            "X-Gotify-Key" to token
-        )
-        return postHttp(CHANNEL_GOTIFY, endpoint, headers, json)
-    }
-
-    private fun sendNtfy(topicUrl: String, token: String, title: String, body: String): ChannelOutcome {
-        val encodedTitle = "=?UTF-8?B?" +
-            Base64.encodeToString(title.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP) + "?="
-
-        val headers = mutableMapOf(
-            "Content-Type" to "text/plain; charset=utf-8",
-            "Title" to encodedTitle,
-            "Tags" to "envelope"
-        )
-        if (token.isNotBlank()) {
-            headers["Authorization"] = "Bearer $token"
-        }
-        return postHttp(CHANNEL_NTFY, topicUrl, headers, body)
-    }
-
-    private fun sendFeishu(webhookUrl: String, secret: String, title: String, body: String): ChannelOutcome {
-        val payload = JSONObject()
-            .put("msg_type", "text")
-            .put("content", JSONObject().put("text", "$title\n$body"))
-
-        if (secret.isNotBlank()) {
-            val timestamp = (System.currentTimeMillis() / 1000L).toString()
-            val stringToSign = "$timestamp\n$secret"
-            val mac = Mac.getInstance("HmacSHA256")
-            mac.init(SecretKeySpec(stringToSign.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
-            val sign = Base64.encodeToString(mac.doFinal(ByteArray(0)), Base64.NO_WRAP)
-            payload.put("timestamp", timestamp)
-            payload.put("sign", sign)
-        }
-
-        val headers = mapOf("Content-Type" to "application/json; charset=utf-8")
-        return postHttp(CHANNEL_FEISHU, webhookUrl, headers, payload.toString())
-    }
-
-    private fun postHttp(
-        channel: String,
-        urlStr: String,
-        headers: Map<String, String>,
-        payload: String
-    ): ChannelOutcome {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 8000
-            readTimeout = 8000
-            doOutput = true
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
+        var conn: HttpURLConnection? = null
         return try {
-            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(payload) }
-            val code = conn.responseCode
-            if (code in 200..299) {
-                ChannelOutcome(channel, true, "HTTP $code")
-            } else {
-                val err = conn.errorStream?.bufferedReader()?.readText()?.take(120).orEmpty()
-                ChannelOutcome(channel, false, "HTTP $code $err".trim())
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                useCaches = false
+                doOutput = true
+                setFixedLengthStreamingMode(bodyBytes.size)
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("X-Gotify-Key", token)
+                setRequestProperty("Connection", "close")
             }
+
+            conn.outputStream.use { it.write(bodyBytes) }
+            val code = conn.responseCode
+
+            if (code in 200..299) {
+                runCatching { conn.inputStream?.use { stream -> stream.skip(Long.MAX_VALUE) } }
+                SendResult(success = true, retryable = false, detail = "HTTP $code")
+            } else {
+                val err = runCatching {
+                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()?.take(100).orEmpty()
+                val retryable = code == 408 || code == 429 || code >= 500
+                SendResult(success = false, retryable = retryable, detail = "HTTP $code $err".trim())
+            }
+        } catch (_: MalformedURLException) {
+            SendResult(success = false, retryable = false, detail = "服务器 URL 格式无效")
+        } catch (e: IOException) {
+            SendResult(success = false, retryable = true, detail = e.message ?: e.javaClass.simpleName)
+        } catch (e: Exception) {
+            SendResult(success = false, retryable = false, detail = e.message ?: e.javaClass.simpleName)
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }
 }

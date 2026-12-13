@@ -19,8 +19,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import androidx.work.WorkManager
-import com.google.android.material.chip.Chip
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.divider.MaterialDividerItemDecoration
@@ -62,11 +60,6 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        WorkManager.getInstance(applicationContext).apply {
-            cancelUniqueWork("battery_monitor_periodic")
-            cancelUniqueWork("battery_monitor_charging_poll")
-        }
-
         setupPagerAndTabs()
         setupLogsList()
         loadUiFromConfig()
@@ -79,12 +72,17 @@ class MainActivity : AppCompatActivity() {
         refreshLogs()
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        testExecutor.shutdownNow()
+    }
+
     private fun setupPagerAndTabs() {
         val pages = listOf(overviewBinding.root, channelsBinding.root)
         binding.viewPager.adapter = PagesAdapter(pages)
         binding.viewPager.offscreenPageLimit = 1
 
-        val tabTitles = arrayOf("运行概览", "通道设置")
+        val tabTitles = arrayOf("运行概览", "转发设置")
         val tabIcons = intArrayOf(
             R.drawable.ic_tab_overview,
             R.drawable.ic_tab_channels
@@ -111,6 +109,11 @@ class MainActivity : AppCompatActivity() {
     private fun loadUiFromConfig() {
         val cfg = ConfigManager.load(this)
 
+        channelsBinding.switchGotify.isChecked = cfg.gotifyEnabled
+        channelsBinding.etGotifyUrl.setText(cfg.gotifyUrl)
+        channelsBinding.etGotifyToken.setText(cfg.gotifyToken)
+        channelsBinding.layoutGotifyFields.visibility = if (cfg.gotifyEnabled) View.VISIBLE else View.GONE
+
         channelsBinding.etSim1Name.setText(cfg.sim1Name)
         channelsBinding.etSim2Name.setText(cfg.sim2Name)
         channelsBinding.etTitleTemplate.setText(cfg.titleTemplate)
@@ -124,21 +127,6 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.toggleFilterMode.check(checkedFilterId)
         channelsBinding.etFilterKeywords.setText(cfg.filterKeywords)
         updateFilterUi(checkedFilterId, animate = false)
-
-        channelsBinding.switchGotify.isChecked = cfg.gotifyEnabled
-        channelsBinding.etGotifyUrl.setText(cfg.gotifyUrl)
-        channelsBinding.etGotifyToken.setText(cfg.gotifyToken)
-        channelsBinding.layoutGotifyFields.visibility = if (cfg.gotifyEnabled) View.VISIBLE else View.GONE
-
-        channelsBinding.switchNtfy.isChecked = cfg.ntfyEnabled
-        channelsBinding.etNtfyUrl.setText(cfg.ntfyUrl)
-        channelsBinding.etNtfyToken.setText(cfg.ntfyToken)
-        channelsBinding.layoutNtfyFields.visibility = if (cfg.ntfyEnabled) View.VISIBLE else View.GONE
-
-        channelsBinding.switchFeishu.isChecked = cfg.feishuEnabled
-        channelsBinding.etFeishuUrl.setText(cfg.feishuUrl)
-        channelsBinding.etFeishuSecret.setText(cfg.feishuSecret)
-        channelsBinding.layoutFeishuFields.visibility = if (cfg.feishuEnabled) View.VISIBLE else View.GONE
     }
 
     private fun readConfigFromUi(): ForwardConfig {
@@ -155,23 +143,16 @@ class MainActivity : AppCompatActivity() {
             filterKeywords = channelsBinding.etFilterKeywords.text?.toString().orEmpty(),
             gotifyEnabled = channelsBinding.switchGotify.isChecked,
             gotifyUrl = channelsBinding.etGotifyUrl.text?.toString().orEmpty(),
-            gotifyToken = channelsBinding.etGotifyToken.text?.toString().orEmpty(),
-            ntfyEnabled = channelsBinding.switchNtfy.isChecked,
-            ntfyUrl = channelsBinding.etNtfyUrl.text?.toString().orEmpty(),
-            ntfyToken = channelsBinding.etNtfyToken.text?.toString().orEmpty(),
-            feishuEnabled = channelsBinding.switchFeishu.isChecked,
-            feishuUrl = channelsBinding.etFeishuUrl.text?.toString().orEmpty(),
-            feishuSecret = channelsBinding.etFeishuSecret.text?.toString().orEmpty()
+            gotifyToken = channelsBinding.etGotifyToken.text?.toString().orEmpty()
         )
     }
 
     private fun bindActions() {
-        val jumpToChannels = View.OnClickListener {
+        val jumpToSettings = View.OnClickListener {
             binding.viewPager.setCurrentItem(1, true)
         }
-        overviewBinding.chipGotify.setOnClickListener(jumpToChannels)
-        overviewBinding.chipNtfy.setOnClickListener(jumpToChannels)
-        overviewBinding.chipFeishu.setOnClickListener(jumpToChannels)
+        overviewBinding.chipGotify.setOnClickListener(jumpToSettings)
+        overviewBinding.chipFilter.setOnClickListener(jumpToSettings)
 
         overviewBinding.btnGrantSms.setOnClickListener {
             smsPermissionLauncher.launch(Manifest.permission.RECEIVE_SMS)
@@ -188,6 +169,10 @@ class MainActivity : AppCompatActivity() {
             showHint("日志已清空")
         }
 
+        channelsBinding.switchGotify.setOnCheckedChangeListener { _, isChecked ->
+            toggleCardSection(channelsBinding.cardGotify, channelsBinding.layoutGotifyFields, isChecked)
+        }
+
         channelsBinding.etSim1Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etSim2Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etTitleTemplate.doAfterTextChanged { updateTitlePreview() }
@@ -195,16 +180,6 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.toggleFilterMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
             updateFilterUi(checkedId, animate = true)
-        }
-
-        channelsBinding.switchGotify.setOnCheckedChangeListener { _, isChecked ->
-            toggleCardSection(channelsBinding.cardGotify, channelsBinding.layoutGotifyFields, isChecked)
-        }
-        channelsBinding.switchNtfy.setOnCheckedChangeListener { _, isChecked ->
-            toggleCardSection(channelsBinding.cardNtfy, channelsBinding.layoutNtfyFields, isChecked)
-        }
-        channelsBinding.switchFeishu.setOnCheckedChangeListener { _, isChecked ->
-            toggleCardSection(channelsBinding.cardFeishu, channelsBinding.layoutFeishuFields, isChecked)
         }
 
         channelsBinding.btnSave.setOnClickListener {
@@ -232,9 +207,8 @@ class MainActivity : AppCompatActivity() {
     private fun sendSmsTest() {
         val cfg = readConfigFromUi()
         ConfigManager.save(this, cfg)
-        val channels = SmsForwarder.enabledChannels(cfg)
-        if (channels.isEmpty()) {
-            showHint("请先启用并填写至少一个通道")
+        if (!SmsForwarder.isGotifyReady(cfg)) {
+            showHint("请先启用 Gotify 并填写服务器地址与 App Token")
             return
         }
 
@@ -242,17 +216,22 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.btnTest.text = "发送中..."
         val appCtx = applicationContext
         val testTitle = SmsForwarder.formatTitle(cfg, 0, "10086")
+
         testExecutor.execute {
-            val results = channels.map { ch ->
-                val r = SmsForwarder.sendToChannel(cfg, ch, testTitle, "短信通道连通性与自定义标题测试正常。")
-                "$ch: ${if (r.success) "成功" else "失败(${r.detail})"}"
-            }
-            val summary = results.joinToString(" | ")
-            ConfigManager.appendLog(appCtx, "短信测试 [$testTitle] -> $summary")
+            val result = SmsForwarder.sendGotify(
+                config = cfg,
+                title = testTitle,
+                body = "Gotify 连通性与自定义标题测试正常。",
+                connectTimeoutMs = SmsForwarder.WORKER_CONNECT_TIMEOUT_MS,
+                readTimeoutMs = SmsForwarder.WORKER_READ_TIMEOUT_MS
+            )
+            val summary = if (result.success) "Gotify 推送成功" else "Gotify 失败(${result.detail})"
+            ConfigManager.appendLog(appCtx, "测试 [$testTitle] -> $summary")
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 channelsBinding.btnTest.isEnabled = true
                 channelsBinding.btnTest.text = "发送测试"
+                refreshOverview()
                 refreshLogs()
                 showHint(summary, Snackbar.LENGTH_LONG)
             }
@@ -288,13 +267,22 @@ class MainActivity : AppCompatActivity() {
         overviewBinding.btnIgnoreBattery.visibility = if (ignoring) View.GONE else View.VISIBLE
 
         val cfg = ConfigManager.load(this)
-        val activeChannels = SmsForwarder.enabledChannels(cfg)
+        val gotifyReady = SmsForwarder.isGotifyReady(cfg)
 
-        updateChannelChip(overviewBinding.chipGotify, "Gotify", SmsForwarder.CHANNEL_GOTIFY in activeChannels)
-        updateChannelChip(overviewBinding.chipNtfy, "ntfy", SmsForwarder.CHANNEL_NTFY in activeChannels)
-        updateChannelChip(overviewBinding.chipFeishu, "飞书", SmsForwarder.CHANNEL_FEISHU in activeChannels)
+        overviewBinding.chipGotify.text = if (gotifyReady) "Gotify · 已启用" else "Gotify · 未启用"
+        overviewBinding.chipGotify.alpha = if (gotifyReady) 1.0f else 0.55f
 
-        val ready = hasSms && activeChannels.isNotEmpty()
+        val keywordCount = SmsForwarder.parseKeywords(cfg.filterKeywords).size
+        val filterChipText = when {
+            keywordCount == 0 || cfg.filterMode == ConfigManager.FILTER_OFF -> "过滤 · 关闭"
+            cfg.filterMode == ConfigManager.FILTER_INCLUDE -> "白名单 · ${keywordCount}词"
+            else -> "黑名单 · ${keywordCount}词"
+        }
+        overviewBinding.chipFilter.text = filterChipText
+        overviewBinding.chipFilter.alpha =
+            if (keywordCount > 0 && cfg.filterMode != ConfigManager.FILTER_OFF) 1.0f else 0.65f
+
+        val ready = hasSms && gotifyReady
         val bgAttr = if (ready) {
             com.google.android.material.R.attr.colorPrimaryContainer
         } else {
@@ -317,27 +305,15 @@ class MainActivity : AppCompatActivity() {
                 overviewBinding.tvSummaryTitle.text = "待授予短信权限"
                 overviewBinding.tvSummaryDesc.text = "请先在下方授予「短信接收权限」以启用监听"
             }
-            activeChannels.isEmpty() -> {
-                overviewBinding.tvSummaryTitle.text = "尚未配置转发通道"
-                overviewBinding.tvSummaryDesc.text = "左滑或切换到「通道设置」启用至少一个推送目标"
+            !gotifyReady -> {
+                overviewBinding.tvSummaryTitle.text = "尚未配置 Gotify"
+                overviewBinding.tvSummaryDesc.text = "左滑或切换到「转发设置」启用并填写服务器信息"
             }
             else -> {
-                val keywordCount = SmsForwarder.parseKeywords(cfg.filterKeywords).size
-                val filterTag = when {
-                    keywordCount == 0 -> ""
-                    cfg.filterMode == ConfigManager.FILTER_INCLUDE -> " · 白名单($keywordCount)"
-                    cfg.filterMode == ConfigManager.FILTER_EXCLUDE -> " · 黑名单($keywordCount)"
-                    else -> ""
-                }
-                overviewBinding.tvSummaryTitle.text = "转发服务已就绪$filterTag"
-                overviewBinding.tvSummaryDesc.text = "已启用 ${activeChannels.size} 个推送通道，左右滑动可切换设置页"
+                overviewBinding.tvSummaryTitle.text = "转发服务已就绪"
+                overviewBinding.tvSummaryDesc.text = "静默待机零常驻，收到短信后通过 Gotify 极速推送"
             }
         }
-    }
-
-    private fun updateChannelChip(chip: Chip, name: String, active: Boolean) {
-        chip.text = if (active) "$name · 已启用" else "$name · 未启用"
-        chip.alpha = if (active) 1.0f else 0.55f
     }
 
     private fun refreshLogs() {

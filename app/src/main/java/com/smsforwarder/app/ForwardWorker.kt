@@ -17,31 +17,44 @@ class ForwardWorker(
 ) : Worker(context, params) {
 
     override fun doWork(): Result {
-        val channel = inputData.getString(KEY_CHANNEL) ?: return Result.failure()
         val title = inputData.getString(KEY_TITLE) ?: return Result.failure()
         val body = inputData.getString(KEY_BODY) ?: return Result.failure()
 
         val config = ConfigManager.load(applicationContext)
-        val outcome = SmsForwarder.sendToChannel(config, channel, title, body)
-        return if (outcome.success) {
-            ConfigManager.appendLog(applicationContext, "补发成功 [$channel] $title")
-            Result.success()
-        } else if (runAttemptCount < 5) {
-            Result.retry()
-        } else {
-            ConfigManager.appendLog(applicationContext, "补发放弃 [$channel] $title (${outcome.detail})")
-            Result.failure()
+        if (!SmsForwarder.isGotifyReady(config)) {
+            return Result.failure()
+        }
+
+        val outcome = SmsForwarder.sendGotify(
+            config = config,
+            title = title,
+            body = body,
+            connectTimeoutMs = SmsForwarder.WORKER_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = SmsForwarder.WORKER_READ_TIMEOUT_MS
+        )
+
+        return when {
+            outcome.success -> {
+                ConfigManager.appendLog(applicationContext, "补发成功 $title")
+                Result.success()
+            }
+            outcome.retryable && runAttemptCount < MAX_RETRY_ATTEMPTS -> {
+                Result.retry()
+            }
+            else -> {
+                ConfigManager.appendLog(applicationContext, "补发失败 $title (${outcome.detail})")
+                Result.failure()
+            }
         }
     }
 
     companion object {
-        private const val KEY_CHANNEL = "channel"
         private const val KEY_TITLE = "title"
         private const val KEY_BODY = "body"
+        private const val MAX_RETRY_ATTEMPTS = 5
 
-        fun enqueueRetry(context: Context, channel: String, title: String, body: String) {
+        fun enqueueRetry(context: Context, title: String, body: String) {
             val data = Data.Builder()
-                .putString(KEY_CHANNEL, channel)
                 .putString(KEY_TITLE, title)
                 .putString(KEY_BODY, body)
                 .build()
@@ -53,7 +66,7 @@ class ForwardWorker(
             val request = OneTimeWorkRequestBuilder<ForwardWorker>()
                 .setInputData(data)
                 .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
 
             WorkManager.getInstance(context.applicationContext).enqueue(request)
