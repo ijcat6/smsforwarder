@@ -5,6 +5,13 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,7 +35,7 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > app/release.jks
 
       - name: Build Release APK
         env:
@@ -37,8 +44,27 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
+      - name: Prepare Versioned APK
+        id: apk
+        run: |
+          VERSION_NAME=$(grep -E '^[[:space:]]*versionName[[:space:]]*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_NAME="${VERSION_NAME:-run-${GITHUB_RUN_NUMBER}}"
+          APK_NAME="SmsForwarder-v${VERSION_NAME}.apk"
+
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          echo "path=dist/${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 构建产物"
+            echo "- 文件名：\`${APK_NAME}\`"
+            echo "- 大小：$(du -h "dist/${APK_NAME}" | cut -f1)"
+            echo "- SHA-256：\`$(sha256sum "dist/${APK_NAME}" | cut -d ' ' -f1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Signed APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: SmsForwarder-Release
-          path: app/build/outputs/apk/release/app-release.apk
+          path: ${{ steps.apk.outputs.path }}
+          archive: false
+          if-no-files-found: error

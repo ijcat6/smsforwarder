@@ -2,6 +2,7 @@ package com.smsforwarder.app
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -15,7 +16,6 @@ data class ForwardConfig(
     val gotifyUrl: String = "",
     val gotifyToken: String = ""
 ) {
-    // 配置构造时预解析一次，收到短信时零重复字符串拆分
     val parsedKeywords: List<String> = SmsForwarder.parseKeywords(filterKeywords)
 }
 
@@ -36,6 +36,9 @@ object ConfigManager {
     const val FILTER_INCLUDE = "include"
     const val FILTER_EXCLUDE = "exclude"
 
+    private const val CONFIG_SCHEMA = "sms_forwarder_config"
+    private const val CONFIG_SCHEMA_VERSION = 1
+
     private const val PREFS_NAME = "sms_forwarder_prefs"
     private const val KEY_LOGS = "recent_logs"
     private const val MAX_LOGS = 20
@@ -53,16 +56,11 @@ object ConfigManager {
         synchronized(this) {
             cachedConfig?.let { return it }
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val rawMode = sp.getString("filter_mode", FILTER_OFF).orEmpty()
-            val safeMode = when (rawMode) {
-                FILTER_INCLUDE, FILTER_EXCLUDE -> rawMode
-                else -> FILTER_OFF
-            }
             val cfg = ForwardConfig(
                 sim1Name = sp.getString("sim1_name", DEFAULT_SIM1_NAME).orEmpty().trim(),
                 sim2Name = sp.getString("sim2_name", DEFAULT_SIM2_NAME).orEmpty().trim(),
                 titleTemplate = sp.getString("title_template", DEFAULT_TITLE_TEMPLATE).orEmpty().trim(),
-                filterMode = safeMode,
+                filterMode = normalizeFilterMode(sp.getString("filter_mode", FILTER_OFF)),
                 filterKeywords = sp.getString("filter_keywords", "").orEmpty().trim(),
                 gotifyEnabled = sp.getBoolean("gotify_enabled", false),
                 gotifyUrl = sp.getString("gotify_url", "").orEmpty().trim(),
@@ -75,15 +73,11 @@ object ConfigManager {
 
     @Synchronized
     fun save(context: Context, config: ForwardConfig) {
-        val safeMode = when (config.filterMode) {
-            FILTER_INCLUDE, FILTER_EXCLUDE -> config.filterMode
-            else -> FILTER_OFF
-        }
         val normalized = ForwardConfig(
             sim1Name = config.sim1Name.trim(),
             sim2Name = config.sim2Name.trim(),
             titleTemplate = config.titleTemplate.trim(),
-            filterMode = safeMode,
+            filterMode = normalizeFilterMode(config.filterMode),
             filterKeywords = config.filterKeywords.trim(),
             gotifyEnabled = config.gotifyEnabled,
             gotifyUrl = config.gotifyUrl.trim(),
@@ -106,6 +100,54 @@ object ConfigManager {
             .remove("feishu_url")
             .remove("feishu_secret")
             .apply()
+    }
+
+    fun exportToJson(config: ForwardConfig): String {
+        return JSONObject()
+            .put("schema", CONFIG_SCHEMA)
+            .put("version", CONFIG_SCHEMA_VERSION)
+            .put("gotifyEnabled", config.gotifyEnabled)
+            .put("gotifyUrl", config.gotifyUrl.trim())
+            .put("gotifyToken", config.gotifyToken.trim())
+            .put("sim1Name", config.sim1Name.trim())
+            .put("sim2Name", config.sim2Name.trim())
+            .put("titleTemplate", config.titleTemplate.trim())
+            .put("filterMode", normalizeFilterMode(config.filterMode))
+            .put("filterKeywords", config.filterKeywords.trim())
+            .toString(2)
+    }
+
+    fun importFromJson(raw: String): Result<ForwardConfig> {
+        val trimmed = raw.trim().removePrefix("\uFEFF")
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("导入内容为空"))
+        }
+        return try {
+            val obj = JSONObject(trimmed)
+            val schema = optCleanString(obj, "schema", "")
+            val hasRecognizedKey = schema == CONFIG_SCHEMA ||
+                obj.has("gotifyUrl") ||
+                obj.has("gotifyToken") ||
+                obj.has("titleTemplate") ||
+                obj.has("filterMode")
+            if (!hasRecognizedKey) {
+                return Result.failure(IllegalArgumentException("未识别为短信转发配置 JSON"))
+            }
+
+            val cfg = ForwardConfig(
+                sim1Name = optCleanString(obj, "sim1Name", DEFAULT_SIM1_NAME),
+                sim2Name = optCleanString(obj, "sim2Name", DEFAULT_SIM2_NAME),
+                titleTemplate = optCleanString(obj, "titleTemplate", DEFAULT_TITLE_TEMPLATE),
+                filterMode = normalizeFilterMode(optCleanString(obj, "filterMode", FILTER_OFF)),
+                filterKeywords = optCleanString(obj, "filterKeywords", ""),
+                gotifyEnabled = obj.optBoolean("gotifyEnabled", false),
+                gotifyUrl = optCleanString(obj, "gotifyUrl", ""),
+                gotifyToken = optCleanString(obj, "gotifyToken", "")
+            )
+            Result.success(cfg)
+        } catch (_: Exception) {
+            Result.failure(IllegalArgumentException("JSON 格式无效，请检查内容是否完整"))
+        }
     }
 
     fun loadTestDraft(context: Context): TestDraft {
@@ -164,5 +206,15 @@ object ConfigManager {
         cachedLogs = emptyList()
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_LOGS).apply()
+    }
+
+    private fun normalizeFilterMode(raw: String?): String = when (raw) {
+        FILTER_INCLUDE, FILTER_EXCLUDE -> raw
+        else -> FILTER_OFF
+    }
+
+    private fun optCleanString(obj: JSONObject, key: String, fallback: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        return obj.optString(key, fallback).trim()
     }
 }

@@ -1,10 +1,15 @@
 package com.smsforwarder.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.transition.AutoTransition
@@ -27,10 +32,14 @@ import com.google.android.material.divider.MaterialDividerItemDecoration
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayoutMediator
 import com.smsforwarder.app.databinding.ActivityMainBinding
+import com.smsforwarder.app.databinding.DialogImportConfigBinding
 import com.smsforwarder.app.databinding.DialogTestSmsBinding
 import com.smsforwarder.app.databinding.PageChannelsBinding
 import com.smsforwarder.app.databinding.PageOverviewBinding
+import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
+import java.nio.charset.StandardCharsets
+import java.time.LocalDate
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -40,12 +49,31 @@ class MainActivity : AppCompatActivity() {
     private lateinit var channelsBinding: PageChannelsBinding
 
     private val logAdapter = LogAdapter()
-    private val testExecutor = Executors.newSingleThreadExecutor()
-    private var activeTestDialog: AlertDialog? = null
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var activeDialog: AlertDialog? = null
+    private var pendingExportJson: String? = null
 
     private val smsPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { refreshOverview() }
+
+    private val exportFileLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val payload = pendingExportJson
+        pendingExportJson = null
+        if (uri != null && payload != null) {
+            writeConfigToFile(uri, payload)
+        }
+    }
+
+    private val importFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            readConfigFromFile(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
@@ -79,9 +107,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        activeTestDialog?.dismiss()
-        activeTestDialog = null
-        testExecutor.shutdownNow()
+        activeDialog?.dismiss()
+        activeDialog = null
+        ioExecutor.shutdownNow()
     }
 
     private fun setupPagerAndTabs() {
@@ -189,12 +217,153 @@ class MainActivity : AppCompatActivity() {
             updateFilterUi(checkedId, animate = true)
         }
 
+        channelsBinding.btnExportFile.setOnClickListener { startExportToFile() }
+        channelsBinding.btnExportClipboard.setOnClickListener { exportToClipboard() }
+        channelsBinding.btnImportFile.setOnClickListener { importFileLauncher.launch(arrayOf("*/*")) }
+        channelsBinding.btnImportClipboard.setOnClickListener { showClipboardImportDialog() }
+
         channelsBinding.btnSave.setOnClickListener {
             ConfigManager.save(this, readConfigFromUi())
             refreshOverview()
             showHint("配置已保存")
         }
         channelsBinding.btnTest.setOnClickListener { showTestDialog() }
+    }
+
+    private fun startExportToFile() {
+        val cfg = readConfigFromUi()
+        ConfigManager.save(this, cfg)
+        refreshOverview()
+        pendingExportJson = ConfigManager.exportToJson(cfg)
+        exportFileLauncher.launch("sms_forwarder_${LocalDate.now()}.json")
+    }
+
+    private fun exportToClipboard() {
+        val cfg = readConfigFromUi()
+        ConfigManager.save(this, cfg)
+        refreshOverview()
+
+        val json = ConfigManager.exportToJson(cfg)
+        val cm = getSystemService(ClipboardManager::class.java)
+        if (cm == null) {
+            showHint("无法访问系统剪贴板")
+            return
+        }
+        val clip = ClipData.newPlainText("SmsForwarderConfig", json)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+        showHint("配置已复制到剪贴板（含 Token，请注意安全）", Snackbar.LENGTH_LONG)
+    }
+
+    private fun showClipboardImportDialog() {
+        val dialogBinding = DialogImportConfigBinding.inflate(layoutInflater)
+        val cm = getSystemService(ClipboardManager::class.java)
+        val clipText = cm?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+            .orEmpty()
+            .trim()
+        if (clipText.isNotEmpty() && clipText.length <= MAX_IMPORT_BYTES) {
+            dialogBinding.etImportJson.setText(clipText)
+        }
+
+        activeDialog?.dismiss()
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("从剪贴板导入配置")
+            .setView(dialogBinding.root)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("覆盖导入", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val raw = dialogBinding.etImportJson.text?.toString().orEmpty()
+                val result = ConfigManager.importFromJson(raw)
+                result.onSuccess { cfg ->
+                    applyImportedConfig(cfg, "剪贴板")
+                    dialog.dismiss()
+                }.onFailure { err ->
+                    dialogBinding.etImportJson.error = err.message ?: "配置格式错误"
+                }
+            }
+        }
+
+        activeDialog = dialog
+        dialog.show()
+    }
+
+    private fun writeConfigToFile(uri: Uri, payload: String) {
+        val appCtx = applicationContext
+        val activityRef = WeakReference(this)
+        ioExecutor.execute {
+            val err = runCatching {
+                val out = appCtx.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("无法打开目标文件")
+                out.use { it.write(payload.toByteArray(StandardCharsets.UTF_8)) }
+            }.exceptionOrNull()
+
+            activityRef.get()?.runOnUiThread {
+                val act = activityRef.get() ?: return@runOnUiThread
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                if (err == null) {
+                    act.showHint("配置已导出到文件")
+                } else {
+                    act.showHint("导出失败：${err.message ?: err.javaClass.simpleName}", Snackbar.LENGTH_LONG)
+                }
+            }
+        }
+    }
+
+    private fun readConfigFromFile(uri: Uri) {
+        val appCtx = applicationContext
+        val activityRef = WeakReference(this)
+        ioExecutor.execute {
+            val parseResult = runCatching {
+                val input = appCtx.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("无法读取所选文件")
+                val raw = input.use { stream ->
+                    val buffer = ByteArray(4096)
+                    val out = ByteArrayOutputStream()
+                    var total = 0
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count <= 0) break
+                        total += count
+                        if (total > MAX_IMPORT_BYTES) {
+                            throw IllegalArgumentException("文件超过 64 KB，不是有效的配置文件")
+                        }
+                        out.write(buffer, 0, count)
+                    }
+                    out.toString(StandardCharsets.UTF_8.name())
+                }
+                ConfigManager.importFromJson(raw).getOrThrow()
+            }
+
+            activityRef.get()?.runOnUiThread {
+                val act = activityRef.get() ?: return@runOnUiThread
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                parseResult.onSuccess { cfg ->
+                    act.applyImportedConfig(cfg, "文件")
+                }.onFailure { err ->
+                    act.showHint("导入失败：${err.message ?: err.javaClass.simpleName}", Snackbar.LENGTH_LONG)
+                }
+            }
+        }
+    }
+
+    private fun applyImportedConfig(cfg: ForwardConfig, source: String) {
+        ConfigManager.save(this, cfg)
+        ConfigManager.appendLog(this, "导入配置($source) -> 已恢复全部参数")
+        loadUiFromConfig()
+        refreshOverview()
+        refreshLogs()
+        showHint("已从${source}恢复配置", Snackbar.LENGTH_LONG)
     }
 
     private fun updateFilterUi(checkedId: Int, animate: Boolean) {
@@ -250,7 +419,7 @@ class MainActivity : AppCompatActivity() {
         }
         dialogBinding.etTestSender.doAfterTextChanged { updateDialogPreview() }
 
-        activeTestDialog?.dismiss()
+        activeDialog?.dismiss()
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("自定义 Gotify 测试")
             .setView(dialogBinding.root)
@@ -275,7 +444,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        activeTestDialog = dialog
+        activeDialog = dialog
         dialog.show()
     }
 
@@ -305,7 +474,7 @@ class MainActivity : AppCompatActivity() {
         val appCtx = applicationContext
         val activityRef = WeakReference(this)
 
-        testExecutor.execute {
+        ioExecutor.execute {
             val result = SmsForwarder.sendGotify(
                 config = cfg,
                 title = testTitle,
@@ -441,5 +610,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) = Unit
+    }
+
+    companion object {
+        private const val MAX_IMPORT_BYTES = 64 * 1024
     }
 }
