@@ -12,6 +12,7 @@ import android.transition.TransitionManager
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -21,12 +22,15 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.divider.MaterialDividerItemDecoration
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayoutMediator
 import com.smsforwarder.app.databinding.ActivityMainBinding
+import com.smsforwarder.app.databinding.DialogTestSmsBinding
 import com.smsforwarder.app.databinding.PageChannelsBinding
 import com.smsforwarder.app.databinding.PageOverviewBinding
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -37,6 +41,7 @@ class MainActivity : AppCompatActivity() {
 
     private val logAdapter = LogAdapter()
     private val testExecutor = Executors.newSingleThreadExecutor()
+    private var activeTestDialog: AlertDialog? = null
 
     private val smsPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -74,6 +79,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        activeTestDialog?.dismiss()
+        activeTestDialog = null
         testExecutor.shutdownNow()
     }
 
@@ -187,7 +194,7 @@ class MainActivity : AppCompatActivity() {
             refreshOverview()
             showHint("配置已保存")
         }
-        channelsBinding.btnTest.setOnClickListener { sendSmsTest() }
+        channelsBinding.btnTest.setOnClickListener { showTestDialog() }
     }
 
     private fun updateFilterUi(checkedId: Int, animate: Boolean) {
@@ -204,36 +211,121 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendSmsTest() {
+    private fun showTestDialog() {
         val cfg = readConfigFromUi()
         ConfigManager.save(this, cfg)
+        refreshOverview()
+
         if (!SmsForwarder.isGotifyReady(cfg)) {
             showHint("请先启用 Gotify 并填写服务器地址与 App Token")
             return
         }
 
+        val dialogBinding = DialogTestSmsBinding.inflate(layoutInflater)
+        val draft = ConfigManager.loadTestDraft(this)
+
+        dialogBinding.btnTestSlot1.text = cfg.sim1Name.ifBlank { ConfigManager.DEFAULT_SIM1_NAME }
+        dialogBinding.btnTestSlot2.text = cfg.sim2Name.ifBlank { ConfigManager.DEFAULT_SIM2_NAME }
+        dialogBinding.toggleTestSlot.check(
+            if (draft.slot == 1) R.id.btn_test_slot2 else R.id.btn_test_slot1
+        )
+        dialogBinding.etTestSender.setText(draft.sender)
+        dialogBinding.etTestBody.setText(draft.body)
+
+        val filterActive = cfg.filterMode != ConfigManager.FILTER_OFF && cfg.parsedKeywords.isNotEmpty()
+        dialogBinding.cbTestFilter.visibility = if (filterActive) View.VISIBLE else View.GONE
+        dialogBinding.cbTestFilter.isChecked = false
+
+        fun updateDialogPreview() {
+            val slot = if (dialogBinding.toggleTestSlot.checkedButtonId == R.id.btn_test_slot2) 1 else 0
+            val sender = dialogBinding.etTestSender.text?.toString()?.trim()
+                .orEmpty().ifBlank { ConfigManager.DEFAULT_TEST_SENDER }
+            val title = SmsForwarder.formatTitle(cfg, slot, sender)
+            dialogBinding.tvTestTitlePreview.text = "推送标题预览：$title"
+        }
+
+        updateDialogPreview()
+        dialogBinding.toggleTestSlot.addOnButtonCheckedListener { _, _, isChecked ->
+            if (isChecked) updateDialogPreview()
+        }
+        dialogBinding.etTestSender.doAfterTextChanged { updateDialogPreview() }
+
+        activeTestDialog?.dismiss()
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("自定义 Gotify 测试")
+            .setView(dialogBinding.root)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("发送", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val slot = if (dialogBinding.toggleTestSlot.checkedButtonId == R.id.btn_test_slot2) 1 else 0
+                val sender = dialogBinding.etTestSender.text?.toString()?.trim()
+                    .orEmpty().ifBlank { ConfigManager.DEFAULT_TEST_SENDER }
+                val body = dialogBinding.etTestBody.text?.toString()?.trim().orEmpty()
+                if (body.isEmpty()) {
+                    dialogBinding.etTestBody.error = "请输入测试内容"
+                    return@setOnClickListener
+                }
+                val applyFilter = filterActive && dialogBinding.cbTestFilter.isChecked
+                ConfigManager.saveTestDraft(this, TestDraft(slot, sender, body))
+                dialog.dismiss()
+                executeCustomTest(cfg, slot, sender, body, applyFilter)
+            }
+        }
+
+        activeTestDialog = dialog
+        dialog.show()
+    }
+
+    private fun executeCustomTest(
+        cfg: ForwardConfig,
+        slot: Int,
+        sender: String,
+        body: String,
+        applyFilter: Boolean
+    ) {
+        val testTitle = SmsForwarder.formatTitle(cfg, slot, sender)
+        if (applyFilter) {
+            val filter = SmsForwarder.evaluateFilter(cfg, sender, body)
+            if (!filter.allow) {
+                ConfigManager.appendLog(
+                    this,
+                    "测试已过滤(${filter.reason}) [$testTitle]\n${SmsForwarder.previewOf(body)}"
+                )
+                refreshLogs()
+                showHint("已被过滤规则拦截（${filter.reason}），未发起推送", Snackbar.LENGTH_LONG)
+                return
+            }
+        }
+
         channelsBinding.btnTest.isEnabled = false
         channelsBinding.btnTest.text = "发送中..."
         val appCtx = applicationContext
-        val testTitle = SmsForwarder.formatTitle(cfg, 0, "10086")
+        val activityRef = WeakReference(this)
 
         testExecutor.execute {
             val result = SmsForwarder.sendGotify(
                 config = cfg,
                 title = testTitle,
-                body = "Gotify 连通性与自定义标题测试正常。",
+                body = body,
                 connectTimeoutMs = SmsForwarder.WORKER_CONNECT_TIMEOUT_MS,
                 readTimeoutMs = SmsForwarder.WORKER_READ_TIMEOUT_MS
             )
             val summary = if (result.success) "Gotify 推送成功" else "Gotify 失败(${result.detail})"
-            ConfigManager.appendLog(appCtx, "测试 [$testTitle] -> $summary")
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                channelsBinding.btnTest.isEnabled = true
-                channelsBinding.btnTest.text = "发送测试"
-                refreshOverview()
-                refreshLogs()
-                showHint(summary, Snackbar.LENGTH_LONG)
+            ConfigManager.appendLog(
+                appCtx,
+                "测试 [$testTitle] -> $summary\n${SmsForwarder.previewOf(body)}"
+            )
+            activityRef.get()?.runOnUiThread {
+                val act = activityRef.get() ?: return@runOnUiThread
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                act.channelsBinding.btnTest.isEnabled = true
+                act.channelsBinding.btnTest.text = "发送测试"
+                act.refreshOverview()
+                act.refreshLogs()
+                act.showHint(summary, Snackbar.LENGTH_LONG)
             }
         }
     }
@@ -272,7 +364,7 @@ class MainActivity : AppCompatActivity() {
         overviewBinding.chipGotify.text = if (gotifyReady) "Gotify · 已启用" else "Gotify · 未启用"
         overviewBinding.chipGotify.alpha = if (gotifyReady) 1.0f else 0.55f
 
-        val keywordCount = SmsForwarder.parseKeywords(cfg.filterKeywords).size
+        val keywordCount = cfg.parsedKeywords.size
         val filterChipText = when {
             keywordCount == 0 || cfg.filterMode == ConfigManager.FILTER_OFF -> "过滤 · 关闭"
             cfg.filterMode == ConfigManager.FILTER_INCLUDE -> "白名单 · ${keywordCount}词"

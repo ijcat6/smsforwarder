@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.MalformedURLException
 import java.net.URL
@@ -15,6 +16,9 @@ object SmsForwarder {
     const val FAST_READ_TIMEOUT_MS = 4000
     const val WORKER_CONNECT_TIMEOUT_MS = 10000
     const val WORKER_READ_TIMEOUT_MS = 10000
+
+    private const val MAX_ERROR_READ_BYTES = 512
+    private const val MAX_LOG_PREVIEW_CHARS = 48
 
     data class SendResult(val success: Boolean, val retryable: Boolean, val detail: String)
     data class FilterResult(val allow: Boolean, val reason: String = "")
@@ -34,6 +38,7 @@ object SmsForwarder {
     }
 
     fun parseKeywords(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
         return raw.split('\n', '\r', ',', '，', ';', '；')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -42,11 +47,12 @@ object SmsForwarder {
 
     fun evaluateFilter(config: ForwardConfig, sender: String, body: String): FilterResult {
         if (config.filterMode == ConfigManager.FILTER_OFF) return FilterResult(true)
-        val keywords = parseKeywords(config.filterKeywords)
+        val keywords = config.parsedKeywords
         if (keywords.isEmpty()) return FilterResult(true)
 
-        val target = "$sender\n$body"
-        val matched = keywords.firstOrNull { target.contains(it, ignoreCase = true) }
+        val matched = keywords.firstOrNull { kw ->
+            sender.contains(kw, ignoreCase = true) || body.contains(kw, ignoreCase = true)
+        }
 
         return when (config.filterMode) {
             ConfigManager.FILTER_INCLUDE -> {
@@ -92,13 +98,26 @@ object SmsForwarder {
             .replace("{sender}", sender)
     }
 
+    fun previewOf(body: String): String = body.replace("\n", " ").trim().take(MAX_LOG_PREVIEW_CHARS)
+
     /**
-     * 广播快路径分发：离线直接入队补发，在线尝试极速直发，仅对可恢复错误调度 WorkManager
+     * 按 UTF-8 字符边界安全截断，防止超长短信触发 WorkManager 10KB Data 上限崩溃
      */
+    fun truncateUtf8(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        val bytes = text.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size <= maxBytes) return text
+        var end = maxBytes
+        while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) {
+            end--
+        }
+        return String(bytes, 0, end, StandardCharsets.UTF_8)
+    }
+
     fun dispatch(context: Context, config: ForwardConfig, title: String, body: String) {
         if (!isGotifyReady(config)) return
         val appCtx = context.applicationContext
-        val preview = body.replace("\n", " ").take(48)
+        val preview = previewOf(body)
 
         if (!isNetworkAvailable(appCtx)) {
             ForwardWorker.enqueueRetry(appCtx, title, body)
@@ -146,7 +165,7 @@ object SmsForwarder {
             return SendResult(success = false, retryable = false, detail = "地址需以 http:// 或 https:// 开头")
         }
 
-        val endpoint = "${baseUrl.trimEnd('/')}/message"
+        val endpoint = buildGotifyEndpoint(baseUrl)
         val bodyBytes = JSONObject()
             .put("title", title)
             .put("message", body)
@@ -172,12 +191,13 @@ object SmsForwarder {
             val code = conn.responseCode
 
             if (code in 200..299) {
-                runCatching { conn.inputStream?.use { stream -> stream.skip(Long.MAX_VALUE) } }
+                drainQuietly(conn.inputStream)
                 SendResult(success = true, retryable = false, detail = "HTTP $code")
             } else {
-                val err = runCatching {
-                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                }.getOrNull()?.take(100).orEmpty()
+                val err = readStreamLimited(conn.errorStream, MAX_ERROR_READ_BYTES)
+                    .replace("\n", " ")
+                    .trim()
+                    .take(100)
                 val retryable = code == 408 || code == 429 || code >= 500
                 SendResult(success = false, retryable = retryable, detail = "HTTP $code $err".trim())
             }
@@ -190,5 +210,36 @@ object SmsForwarder {
         } finally {
             conn?.disconnect()
         }
+    }
+
+    private fun buildGotifyEndpoint(baseUrl: String): String {
+        val cleaned = baseUrl.trimEnd('/')
+        return if (cleaned.endsWith("/message", ignoreCase = true)) cleaned else "$cleaned/message"
+    }
+
+    private fun drainQuietly(stream: InputStream?) {
+        if (stream == null) return
+        runCatching {
+            stream.use { input ->
+                val buf = ByteArray(256)
+                input.read(buf)
+            }
+        }
+    }
+
+    private fun readStreamLimited(stream: InputStream?, maxBytes: Int): String {
+        if (stream == null) return ""
+        return runCatching {
+            stream.use { input ->
+                val buf = ByteArray(maxBytes)
+                var total = 0
+                while (total < maxBytes) {
+                    val read = input.read(buf, total, maxBytes - total)
+                    if (read <= 0) break
+                    total += read
+                }
+                String(buf, 0, total, StandardCharsets.UTF_8)
+            }
+        }.getOrDefault("")
     }
 }

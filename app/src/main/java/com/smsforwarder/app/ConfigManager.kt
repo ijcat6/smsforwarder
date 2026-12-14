@@ -14,12 +14,23 @@ data class ForwardConfig(
     val gotifyEnabled: Boolean = false,
     val gotifyUrl: String = "",
     val gotifyToken: String = ""
+) {
+    // 配置构造时预解析一次，收到短信时零重复字符串拆分
+    val parsedKeywords: List<String> = SmsForwarder.parseKeywords(filterKeywords)
+}
+
+data class TestDraft(
+    val slot: Int,
+    val sender: String,
+    val body: String
 )
 
 object ConfigManager {
     const val DEFAULT_SIM1_NAME = "卡1"
     const val DEFAULT_SIM2_NAME = "卡2"
     const val DEFAULT_TITLE_TEMPLATE = "[{sim}] 短信: {sender}"
+    const val DEFAULT_TEST_SENDER = "10086"
+    const val DEFAULT_TEST_BODY = "Gotify 连通性与自定义标题测试正常。"
 
     const val FILTER_OFF = "off"
     const val FILTER_INCLUDE = "include"
@@ -34,26 +45,32 @@ object ConfigManager {
     @Volatile
     private var cachedConfig: ForwardConfig? = null
 
+    @Volatile
+    private var cachedLogs: List<String>? = null
+
     fun load(context: Context): ForwardConfig {
         cachedConfig?.let { return it }
-        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val rawMode = sp.getString("filter_mode", FILTER_OFF).orEmpty()
-        val safeMode = when (rawMode) {
-            FILTER_INCLUDE, FILTER_EXCLUDE -> rawMode
-            else -> FILTER_OFF
+        synchronized(this) {
+            cachedConfig?.let { return it }
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val rawMode = sp.getString("filter_mode", FILTER_OFF).orEmpty()
+            val safeMode = when (rawMode) {
+                FILTER_INCLUDE, FILTER_EXCLUDE -> rawMode
+                else -> FILTER_OFF
+            }
+            val cfg = ForwardConfig(
+                sim1Name = sp.getString("sim1_name", DEFAULT_SIM1_NAME).orEmpty().trim(),
+                sim2Name = sp.getString("sim2_name", DEFAULT_SIM2_NAME).orEmpty().trim(),
+                titleTemplate = sp.getString("title_template", DEFAULT_TITLE_TEMPLATE).orEmpty().trim(),
+                filterMode = safeMode,
+                filterKeywords = sp.getString("filter_keywords", "").orEmpty().trim(),
+                gotifyEnabled = sp.getBoolean("gotify_enabled", false),
+                gotifyUrl = sp.getString("gotify_url", "").orEmpty().trim(),
+                gotifyToken = sp.getString("gotify_token", "").orEmpty().trim()
+            )
+            cachedConfig = cfg
+            return cfg
         }
-        val cfg = ForwardConfig(
-            sim1Name = sp.getString("sim1_name", DEFAULT_SIM1_NAME).orEmpty().trim(),
-            sim2Name = sp.getString("sim2_name", DEFAULT_SIM2_NAME).orEmpty().trim(),
-            titleTemplate = sp.getString("title_template", DEFAULT_TITLE_TEMPLATE).orEmpty().trim(),
-            filterMode = safeMode,
-            filterKeywords = sp.getString("filter_keywords", "").orEmpty().trim(),
-            gotifyEnabled = sp.getBoolean("gotify_enabled", false),
-            gotifyUrl = sp.getString("gotify_url", "").orEmpty().trim(),
-            gotifyToken = sp.getString("gotify_token", "").orEmpty().trim()
-        )
-        cachedConfig = cfg
-        return cfg
     }
 
     @Synchronized
@@ -62,12 +79,13 @@ object ConfigManager {
             FILTER_INCLUDE, FILTER_EXCLUDE -> config.filterMode
             else -> FILTER_OFF
         }
-        val normalized = config.copy(
+        val normalized = ForwardConfig(
             sim1Name = config.sim1Name.trim(),
             sim2Name = config.sim2Name.trim(),
             titleTemplate = config.titleTemplate.trim(),
             filterMode = safeMode,
             filterKeywords = config.filterKeywords.trim(),
+            gotifyEnabled = config.gotifyEnabled,
             gotifyUrl = config.gotifyUrl.trim(),
             gotifyToken = config.gotifyToken.trim()
         )
@@ -81,7 +99,6 @@ object ConfigManager {
             .putBoolean("gotify_enabled", normalized.gotifyEnabled)
             .putString("gotify_url", normalized.gotifyUrl)
             .putString("gotify_token", normalized.gotifyToken)
-            // 清理旧版本遗留的 ntfy / 飞书配置键
             .remove("ntfy_enabled")
             .remove("ntfy_url")
             .remove("ntfy_token")
@@ -91,35 +108,60 @@ object ConfigManager {
             .apply()
     }
 
+    fun loadTestDraft(context: Context): TestDraft {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val slot = sp.getInt("test_slot", 0).coerceIn(0, 1)
+        val sender = sp.getString("test_sender", DEFAULT_TEST_SENDER).orEmpty()
+            .ifBlank { DEFAULT_TEST_SENDER }
+        val body = sp.getString("test_body", DEFAULT_TEST_BODY).orEmpty()
+            .ifBlank { DEFAULT_TEST_BODY }
+        return TestDraft(slot, sender, body)
+    }
+
+    fun saveTestDraft(context: Context, draft: TestDraft) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("test_slot", draft.slot.coerceIn(0, 1))
+            .putString("test_sender", draft.sender.trim())
+            .putString("test_body", draft.body)
+            .apply()
+    }
+
     @Synchronized
     fun appendLog(context: Context, message: String) {
-        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val arr = try {
-            JSONArray(sp.getString(KEY_LOGS, "[]"))
-        } catch (_: Exception) {
-            JSONArray()
-        }
+        val current = getLogList(context)
         val time = LocalDateTime.now().format(logTimeFormatter)
-        val updated = JSONArray()
-        updated.put("[$time] $message")
-        for (i in 0 until minOf(arr.length(), MAX_LOGS - 1)) {
-            updated.put(arr.getString(i))
+        val updated = ArrayList<String>(minOf(current.size + 1, MAX_LOGS)).apply {
+            add("[$time] $message")
+            for (i in 0 until minOf(current.size, MAX_LOGS - 1)) {
+                add(current[i])
+            }
         }
-        sp.edit().putString(KEY_LOGS, updated.toString()).apply()
+        cachedLogs = updated
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_LOGS, arr.toString()).apply()
     }
 
     fun getLogList(context: Context): List<String> {
-        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val arr = try {
-            JSONArray(sp.getString(KEY_LOGS, "[]"))
-        } catch (_: Exception) {
-            return emptyList()
+        cachedLogs?.let { return it }
+        synchronized(this) {
+            cachedLogs?.let { return it }
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val list = try {
+                val arr = JSONArray(sp.getString(KEY_LOGS, "[]"))
+                List(arr.length()) { arr.getString(it) }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            cachedLogs = list
+            return list
         }
-        return (0 until arr.length()).map { arr.getString(it) }
     }
 
     @Synchronized
     fun clearLogs(context: Context) {
+        cachedLogs = emptyList()
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_LOGS).apply()
     }

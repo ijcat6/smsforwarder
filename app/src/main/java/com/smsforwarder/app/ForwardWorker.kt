@@ -52,11 +52,16 @@ class ForwardWorker(
         private const val KEY_TITLE = "title"
         private const val KEY_BODY = "body"
         private const val MAX_RETRY_ATTEMPTS = 5
+        private const val MAX_TITLE_BYTES = 1024
+        private const val MAX_BODY_BYTES = 7168
 
         fun enqueueRetry(context: Context, title: String, body: String) {
+            val safeTitle = SmsForwarder.truncateUtf8(title, MAX_TITLE_BYTES)
+            val safeBody = SmsForwarder.truncateUtf8(body, MAX_BODY_BYTES)
+
             val data = Data.Builder()
-                .putString(KEY_TITLE, title)
-                .putString(KEY_BODY, body)
+                .putString(KEY_TITLE, safeTitle)
+                .putString(KEY_BODY, safeBody)
                 .build()
 
             val constraints = Constraints.Builder()
