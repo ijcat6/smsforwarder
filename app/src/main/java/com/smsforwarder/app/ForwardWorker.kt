@@ -38,7 +38,16 @@ class ForwardWorker(
                 ConfigManager.appendLog(applicationContext, "补发成功 $title")
                 Result.success()
             }
+            outcome.possiblyDelivered -> {
+                ConfigManager.appendLog(applicationContext, "补发终止 $title -> 可能已送达(${outcome.detail})")
+                Result.success()
+            }
             outcome.retryable && runAttemptCount < MAX_RETRY_ATTEMPTS -> {
+                val attempt = runAttemptCount + 1
+                ConfigManager.appendLog(
+                    applicationContext,
+                    "补发重试($attempt/$MAX_RETRY_ATTEMPTS) $title (${outcome.detail})"
+                )
                 Result.retry()
             }
             else -> {
@@ -55,7 +64,12 @@ class ForwardWorker(
         private const val MAX_TITLE_BYTES = 1024
         private const val MAX_BODY_BYTES = 7168
 
-        fun enqueueRetry(context: Context, title: String, body: String) {
+        fun enqueueRetry(
+            context: Context,
+            title: String,
+            body: String,
+            initialDelaySec: Long = 0L
+        ) {
             val safeTitle = SmsForwarder.truncateUtf8(title, MAX_TITLE_BYTES)
             val safeBody = SmsForwarder.truncateUtf8(body, MAX_BODY_BYTES)
 
@@ -68,13 +82,16 @@ class ForwardWorker(
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
-            val request = OneTimeWorkRequestBuilder<ForwardWorker>()
+            val builder = OneTimeWorkRequestBuilder<ForwardWorker>()
                 .setInputData(data)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
 
-            WorkManager.getInstance(context.applicationContext).enqueue(request)
+            if (initialDelaySec > 0L) {
+                builder.setInitialDelay(initialDelaySec, TimeUnit.SECONDS)
+            }
+
+            WorkManager.getInstance(context.applicationContext).enqueue(builder.build())
         }
     }
 }

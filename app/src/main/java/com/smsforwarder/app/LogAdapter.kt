@@ -71,7 +71,9 @@ class LogAdapter(
             BadgeStyle("配置恢复", R.color.status_info_bg, R.color.status_info_fg)
         header.startsWith("补发成功") || header.endsWith("-> OK") ->
             BadgeStyle("已转发", R.color.status_ok_bg, R.color.status_ok_fg)
-        header.contains("离线") || header.contains("重试中") || header.contains("转后台补发") ->
+        header.contains("可能已送达") ->
+            BadgeStyle("可能送达", R.color.status_warn_bg, R.color.status_warn_fg)
+        header.startsWith("补发重试") || header.contains("离线") || header.contains("重试中") || header.contains("转后台补发") ->
             BadgeStyle("待补发", R.color.status_warn_bg, R.color.status_warn_fg)
         header.contains("失败") || header.contains("异常") ->
             BadgeStyle("失败", R.color.status_err_bg, R.color.status_err_fg)

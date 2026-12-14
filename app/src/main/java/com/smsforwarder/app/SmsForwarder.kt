@@ -8,19 +8,27 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.MalformedURLException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.charset.StandardCharsets
 
 object SmsForwarder {
-    const val FAST_CONNECT_TIMEOUT_MS = 3500
-    const val FAST_READ_TIMEOUT_MS = 4000
+    const val FAST_CONNECT_TIMEOUT_MS = 3000
+    const val FAST_READ_TIMEOUT_MS = 5000
     const val WORKER_CONNECT_TIMEOUT_MS = 10000
-    const val WORKER_READ_TIMEOUT_MS = 10000
+    const val WORKER_READ_TIMEOUT_MS = 15000
 
     private const val MAX_ERROR_READ_BYTES = 512
     private const val MAX_LOG_PREVIEW_CHARS = 200
+    private const val ONLINE_RETRY_DELAY_SEC = 15L
 
-    data class SendResult(val success: Boolean, val retryable: Boolean, val detail: String)
+    data class SendResult(
+        val success: Boolean,
+        val retryable: Boolean,
+        val detail: String,
+        val possiblyDelivered: Boolean = false
+    )
+
     data class FilterResult(val allow: Boolean, val reason: String = "")
 
     fun isGotifyReady(config: ForwardConfig): Boolean {
@@ -100,9 +108,6 @@ object SmsForwarder {
 
     fun previewOf(body: String): String = body.replace("\n", " ").trim().take(MAX_LOG_PREVIEW_CHARS)
 
-    /**
-     * 按 UTF-8 字符边界安全截断，防止超长短信触发 WorkManager 10KB Data 上限崩溃
-     */
     fun truncateUtf8(text: String, maxBytes: Int): String {
         if (maxBytes <= 0) return ""
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
@@ -120,7 +125,7 @@ object SmsForwarder {
         val preview = previewOf(body)
 
         if (!isNetworkAvailable(appCtx)) {
-            ForwardWorker.enqueueRetry(appCtx, title, body)
+            ForwardWorker.enqueueRetry(appCtx, title, body, initialDelaySec = 0L)
             ConfigManager.appendLog(appCtx, "$title -> 离线，已入队补发\n$preview")
             return
         }
@@ -137,8 +142,12 @@ object SmsForwarder {
             result.success -> {
                 ConfigManager.appendLog(appCtx, "$title -> OK\n$preview")
             }
+            result.possiblyDelivered -> {
+                // 请求已发出仅回包超时，不再盲目重发避免 Gotify 收到重复消息
+                ConfigManager.appendLog(appCtx, "$title -> 可能已送达(${result.detail})\n$preview")
+            }
             result.retryable -> {
-                ForwardWorker.enqueueRetry(appCtx, title, body)
+                ForwardWorker.enqueueRetry(appCtx, title, body, initialDelaySec = ONLINE_RETRY_DELAY_SEC)
                 ConfigManager.appendLog(appCtx, "$title -> 重试中(${result.detail})\n$preview")
             }
             else -> {
@@ -174,6 +183,7 @@ object SmsForwarder {
             .toByteArray(StandardCharsets.UTF_8)
 
         var conn: HttpURLConnection? = null
+        var requestSent = false
         return try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -187,9 +197,13 @@ object SmsForwarder {
                 setRequestProperty("Connection", "close")
             }
 
-            conn.outputStream.use { it.write(bodyBytes) }
-            val code = conn.responseCode
+            conn.outputStream.use {
+                it.write(bodyBytes)
+                it.flush()
+            }
+            requestSent = true
 
+            val code = conn.responseCode
             if (code in 200..299) {
                 drainQuietly(conn.inputStream)
                 SendResult(success = true, retryable = false, detail = "HTTP $code")
@@ -198,13 +212,48 @@ object SmsForwarder {
                     .replace("\n", " ")
                     .trim()
                     .take(100)
-                val retryable = code == 408 || code == 429 || code >= 500
-                SendResult(success = false, retryable = retryable, detail = "HTTP $code $err".trim())
+                // 504 网关超时也可能是上游已处理完毕，避免重复推送
+                val retryable = code == 408 || code == 429 || (code in 500..599 && code != 504)
+                val maybeSent = code == 504
+                SendResult(
+                    success = false,
+                    retryable = retryable,
+                    detail = "HTTP $code $err".trim(),
+                    possiblyDelivered = maybeSent
+                )
             }
         } catch (_: MalformedURLException) {
             SendResult(success = false, retryable = false, detail = "服务器 URL 格式无效")
+        } catch (e: SocketTimeoutException) {
+            if (requestSent) {
+                SendResult(
+                    success = false,
+                    retryable = false,
+                    detail = "等待回包超时",
+                    possiblyDelivered = true
+                )
+            } else {
+                SendResult(
+                    success = false,
+                    retryable = true,
+                    detail = "连接超时(${e.message ?: "connect"})"
+                )
+            }
         } catch (e: IOException) {
-            SendResult(success = false, retryable = true, detail = e.message ?: e.javaClass.simpleName)
+            if (requestSent) {
+                SendResult(
+                    success = false,
+                    retryable = false,
+                    detail = "回包中断(${e.message ?: e.javaClass.simpleName})",
+                    possiblyDelivered = true
+                )
+            } else {
+                SendResult(
+                    success = false,
+                    retryable = true,
+                    detail = e.message ?: e.javaClass.simpleName
+                )
+            }
         } catch (e: Exception) {
             SendResult(success = false, retryable = false, detail = e.message ?: e.javaClass.simpleName)
         } finally {
