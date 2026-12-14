@@ -18,7 +18,7 @@ object SmsForwarder {
     const val WORKER_READ_TIMEOUT_MS = 10000
 
     private const val MAX_ERROR_READ_BYTES = 512
-    private const val MAX_LOG_PREVIEW_CHARS = 48
+    private const val MAX_LOG_PREVIEW_CHARS = 200
 
     data class SendResult(val success: Boolean, val retryable: Boolean, val detail: String)
     data class FilterResult(val allow: Boolean, val reason: String = "")

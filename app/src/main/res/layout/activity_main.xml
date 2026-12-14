@@ -12,10 +12,26 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="?attr/colorSurface"
-        app:subtitle="事件驱动 · 后台零常驻"
+        app:subtitle="静默监听 · 零常驻低耗电"
         app:subtitleTextAppearance="?attr/textAppearanceBodySmall"
+        app:subtitleTextColor="?attr/colorOnSurfaceVariant"
         app:title="短信转发"
-        app:titleTextAppearance="?attr/textAppearanceTitleLarge" />
+        app:titleTextAppearance="?attr/textAppearanceTitleLarge">
+
+        <TextView
+            android:id="@+id/tv_version_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="16dp"
+            android:background="@drawable/bg_pill_badge"
+            android:backgroundTint="?attr/colorSurfaceContainerHigh"
+            android:fontFamily="monospace"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="4dp"
+            android:textAppearance="?attr/textAppearanceLabelSmall"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+    </com.google.android.material.appbar.MaterialToolbar>
 
     <com.google.android.material.tabs.TabLayout
         android:id="@+id/tab_layout"
@@ -24,6 +40,7 @@
         android:background="?attr/colorSurface"
         app:tabGravity="fill"
         app:tabIndicatorFullWidth="false"
+        app:tabIndicatorHeight="3dp"
         app:tabInlineLabel="true"
         app:tabMode="fixed" />
 
@@ -35,5 +52,6 @@
         android:id="@+id/view_pager"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:background="?attr/colorSurfaceContainerLow" />
 </LinearLayout>

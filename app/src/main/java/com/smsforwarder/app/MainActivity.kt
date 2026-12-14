@@ -6,6 +6,8 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,12 +18,15 @@ import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -48,7 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var overviewBinding: PageOverviewBinding
     private lateinit var channelsBinding: PageChannelsBinding
 
-    private val logAdapter = LogAdapter()
+    private val logAdapter = LogAdapter { raw -> showLogDetailDialog(raw) }
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var activeDialog: AlertDialog? = null
     private var pendingExportJson: String? = null
@@ -79,6 +84,14 @@ class MainActivity : AppCompatActivity() {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
 
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isNight
+            isAppearanceLightNavigationBars = !isNight
+        }
+
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -92,6 +105,12 @@ class MainActivity : AppCompatActivity() {
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
+
+        val ver = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull().orEmpty()
+        binding.tvVersionBadge.text = if (ver.isNotBlank()) "v$ver" else ""
+        binding.tvVersionBadge.visibility = if (ver.isNotBlank()) View.VISIBLE else View.GONE
 
         setupPagerAndTabs()
         setupLogsList()
@@ -228,6 +247,34 @@ class MainActivity : AppCompatActivity() {
             showHint("配置已保存")
         }
         channelsBinding.btnTest.setOnClickListener { showTestDialog() }
+    }
+
+    private fun showLogDetailDialog(raw: String) {
+        val closeBracket = raw.indexOf(']')
+        val timePart = if (raw.startsWith("[") && closeBracket > 0) {
+            raw.substring(1, closeBracket)
+        } else {
+            ""
+        }
+        val contentPart = if (timePart.isNotEmpty()) {
+            raw.substring(closeBracket + 1).trim()
+        } else {
+            raw
+        }
+
+        activeDialog?.dismiss()
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(if (timePart.isNotEmpty()) "日志详情 · $timePart" else "日志详情")
+            .setMessage(contentPart)
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("复制内容") { _, _ ->
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("SmsLog", contentPart))
+                showHint("已复制日志内容")
+            }
+            .create()
+        activeDialog = dialog
+        dialog.show()
     }
 
     private fun startExportToFile() {
@@ -514,24 +561,44 @@ class MainActivity : AppCompatActivity() {
         section.visibility = if (expand) View.VISIBLE else View.GONE
     }
 
+    private fun applyStatusPill(view: TextView, text: String, bgRes: Int, fgRes: Int) {
+        view.text = text
+        view.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, bgRes))
+        view.setTextColor(ContextCompat.getColor(this, fgRes))
+    }
+
     private fun refreshOverview() {
         val hasSms = ContextCompat.checkSelfPermission(
             this, Manifest.permission.RECEIVE_SMS
         ) == PackageManager.PERMISSION_GRANTED
-        overviewBinding.tvSmsStatus.text = if (hasSms) "已授权，收到短信自动唤醒转发" else "未授权，无法监听新短信"
+        overviewBinding.tvSmsStatus.text = if (hasSms) "收到短信自动唤醒转发" else "未授权，无法监听新短信"
         overviewBinding.btnGrantSms.visibility = if (hasSms) View.GONE else View.VISIBLE
+        overviewBinding.tvSmsBadge.visibility = if (hasSms) View.VISIBLE else View.GONE
+        if (hasSms) {
+            applyStatusPill(overviewBinding.tvSmsBadge, "已授权", R.color.status_ok_bg, R.color.status_ok_fg)
+        }
 
         val pm = getSystemService(PowerManager::class.java)
         val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
         overviewBinding.tvBatteryStatus.text =
-            if (ignoring) "已加入白名单，休眠唤醒后可正常联网" else "未加入，息屏深度休眠时可能延迟发送"
+            if (ignoring) "休眠唤醒后可正常联网推送" else "未加入，息屏深度休眠时可能延迟发送"
         overviewBinding.btnIgnoreBattery.visibility = if (ignoring) View.GONE else View.VISIBLE
+        overviewBinding.tvBatteryBadge.visibility = if (ignoring) View.VISIBLE else View.GONE
+        if (ignoring) {
+            applyStatusPill(overviewBinding.tvBatteryBadge, "已加入", R.color.status_ok_bg, R.color.status_ok_fg)
+        }
+
+        if (hasSms && ignoring) {
+            applyStatusPill(overviewBinding.tvEnvBadge, "全部就绪", R.color.status_ok_bg, R.color.status_ok_fg)
+        } else {
+            applyStatusPill(overviewBinding.tvEnvBadge, "待处理", R.color.status_warn_bg, R.color.status_warn_fg)
+        }
 
         val cfg = ConfigManager.load(this)
         val gotifyReady = SmsForwarder.isGotifyReady(cfg)
 
         overviewBinding.chipGotify.text = if (gotifyReady) "Gotify · 已启用" else "Gotify · 未启用"
-        overviewBinding.chipGotify.alpha = if (gotifyReady) 1.0f else 0.55f
+        overviewBinding.chipGotify.alpha = if (gotifyReady) 1.0f else 0.6f
 
         val keywordCount = cfg.parsedKeywords.size
         val filterChipText = when {
@@ -541,7 +608,7 @@ class MainActivity : AppCompatActivity() {
         }
         overviewBinding.chipFilter.text = filterChipText
         overviewBinding.chipFilter.alpha =
-            if (keywordCount > 0 && cfg.filterMode != ConfigManager.FILTER_OFF) 1.0f else 0.65f
+            if (keywordCount > 0 && cfg.filterMode != ConfigManager.FILTER_OFF) 1.0f else 0.7f
 
         val ready = hasSms && gotifyReady
         val bgAttr = if (ready) {
@@ -554,12 +621,30 @@ class MainActivity : AppCompatActivity() {
         } else {
             com.google.android.material.R.attr.colorOnErrorContainer
         }
+        val iconBgAttr = if (ready) {
+            com.google.android.material.R.attr.colorPrimary
+        } else {
+            com.google.android.material.R.attr.colorError
+        }
+        val iconFgAttr = if (ready) {
+            com.google.android.material.R.attr.colorOnPrimary
+        } else {
+            com.google.android.material.R.attr.colorOnError
+        }
 
         val bgColor = MaterialColors.getColor(binding.root, bgAttr)
         val fgColor = MaterialColors.getColor(binding.root, fgAttr)
+        val iconBgColor = MaterialColors.getColor(binding.root, iconBgAttr)
+        val iconFgColor = MaterialColors.getColor(binding.root, iconFgAttr)
+
         overviewBinding.cardSummary.setCardBackgroundColor(bgColor)
         overviewBinding.tvSummaryTitle.setTextColor(fgColor)
         overviewBinding.tvSummaryDesc.setTextColor(fgColor)
+        overviewBinding.ivSummaryIcon.setImageResource(
+            if (ready) R.drawable.ic_check_circle else R.drawable.ic_warning_circle
+        )
+        overviewBinding.ivSummaryIcon.backgroundTintList = ColorStateList.valueOf(iconBgColor)
+        overviewBinding.ivSummaryIcon.imageTintList = ColorStateList.valueOf(iconFgColor)
 
         when {
             !hasSms -> {
@@ -580,6 +665,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshLogs() {
         val logs = ConfigManager.getLogList(this)
         val isEmpty = logs.isEmpty()
+        overviewBinding.tvLogCount.text = "${logs.size}/20"
         overviewBinding.tvLogsEmpty.visibility = if (isEmpty) View.VISIBLE else View.GONE
         overviewBinding.btnClearLogs.visibility = if (isEmpty) View.GONE else View.VISIBLE
         overviewBinding.rvLogs.visibility = if (isEmpty) View.GONE else View.VISIBLE

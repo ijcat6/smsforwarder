@@ -1,10 +1,17 @@
 <resources>
     <style name="Theme.SmsForwarder" parent="Theme.Material3.DayNight.NoActionBar">
-        <item name="colorPrimary">#1A56DB</item>
+        <item name="colorPrimary">#1D4ED8</item>
         <item name="colorOnPrimary">#FFFFFF</item>
         <item name="colorPrimaryContainer">#DBEAFE</item>
         <item name="colorOnPrimaryContainer">#1E3A8A</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="Widget.SmsForwarder.TextInputLayout" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxCornerRadiusTopStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
     </style>
 </resources>
