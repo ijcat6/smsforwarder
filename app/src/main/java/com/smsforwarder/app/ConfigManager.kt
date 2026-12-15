@@ -1,6 +1,7 @@
 package com.smsforwarder.app
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDateTime
@@ -50,6 +51,26 @@ object ConfigManager {
 
     @Volatile
     private var cachedLogs: List<String>? = null
+
+    fun isLogKey(key: String?): Boolean = key == KEY_LOGS
+
+    fun registerPrefsListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterPrefsListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(listener)
+    }
 
     fun load(context: Context): ForwardConfig {
         cachedConfig?.let { return it }
@@ -168,8 +189,11 @@ object ConfigManager {
             .apply()
     }
 
+    /**
+     * 后台线程调用时传 sync = true，确保广播/Worker 结束前日志同步落盘不丢失
+     */
     @Synchronized
-    fun appendLog(context: Context, message: String) {
+    fun appendLog(context: Context, message: String, sync: Boolean = false) {
         val current = getLogList(context)
         val time = LocalDateTime.now().format(logTimeFormatter)
         val updated = ArrayList<String>(minOf(current.size + 1, MAX_LOGS)).apply {
@@ -181,8 +205,15 @@ object ConfigManager {
         cachedLogs = updated
         val arr = JSONArray()
         updated.forEach { arr.put(it) }
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_LOGS, arr.toString()).apply()
+        val editor = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LOGS, arr.toString())
+        if (sync) {
+            editor.commit()
+        } else {
+            editor.apply()
+        }
     }
 
     fun getLogList(context: Context): List<String> {

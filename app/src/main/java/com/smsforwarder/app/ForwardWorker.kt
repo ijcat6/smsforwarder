@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import java.net.HttpURLConnection
 import java.util.concurrent.TimeUnit
 
 class ForwardWorker(
@@ -16,7 +17,12 @@ class ForwardWorker(
     params: WorkerParameters
 ) : Worker(context, params) {
 
+    @Volatile
+    private var activeConnection: HttpURLConnection? = null
+
     override fun doWork(): Result {
+        if (isStopped) return Result.retry()
+
         val title = inputData.getString(KEY_TITLE) ?: return Result.failure()
         val body = inputData.getString(KEY_BODY) ?: return Result.failure()
 
@@ -30,37 +36,62 @@ class ForwardWorker(
             title = title,
             body = body,
             connectTimeoutMs = SmsForwarder.WORKER_CONNECT_TIMEOUT_MS,
-            readTimeoutMs = SmsForwarder.WORKER_READ_TIMEOUT_MS
+            readTimeoutMs = SmsForwarder.WORKER_READ_TIMEOUT_MS,
+            onConnectionCreated = { conn -> activeConnection = conn }
         )
+
+        if (isStopped) return Result.retry()
 
         return when {
             outcome.success -> {
-                ConfigManager.appendLog(applicationContext, "补发成功 $title")
+                ConfigManager.appendLog(
+                    applicationContext,
+                    "补发成功 $title (${outcome.elapsedMs}ms)",
+                    sync = true
+                )
                 Result.success()
             }
             outcome.possiblyDelivered -> {
-                ConfigManager.appendLog(applicationContext, "补发终止 $title -> 可能已送达(${outcome.detail})")
+                ConfigManager.appendLog(
+                    applicationContext,
+                    "补发终止 $title -> 可能已送达(${outcome.detail}, ${outcome.elapsedMs}ms)",
+                    sync = true
+                )
                 Result.success()
             }
             outcome.retryable && runAttemptCount < MAX_RETRY_ATTEMPTS -> {
                 val attempt = runAttemptCount + 1
                 ConfigManager.appendLog(
                     applicationContext,
-                    "补发重试($attempt/$MAX_RETRY_ATTEMPTS) $title (${outcome.detail})"
+                    "补发重试($attempt/$MAX_RETRY_ATTEMPTS) $title (${outcome.detail}, ${outcome.elapsedMs}ms)",
+                    sync = true
                 )
                 Result.retry()
             }
             else -> {
-                ConfigManager.appendLog(applicationContext, "补发失败 $title (${outcome.detail})")
+                ConfigManager.appendLog(
+                    applicationContext,
+                    "补发失败 $title (${outcome.detail}, ${outcome.elapsedMs}ms)",
+                    sync = true
+                )
                 Result.failure()
             }
+        }
+    }
+
+    override fun onStopped() {
+        super.onStopped()
+        val conn = activeConnection
+        activeConnection = null
+        if (conn != null) {
+            Thread({ runCatching { conn.disconnect() } }, "sms-worker-abort").start()
         }
     }
 
     companion object {
         private const val KEY_TITLE = "title"
         private const val KEY_BODY = "body"
-        private const val MAX_RETRY_ATTEMPTS = 5
+        private const val MAX_RETRY_ATTEMPTS = 9
         private const val MAX_TITLE_BYTES = 1024
         private const val MAX_BODY_BYTES = 7168
 

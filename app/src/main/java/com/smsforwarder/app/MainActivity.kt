@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -56,7 +57,17 @@ class MainActivity : AppCompatActivity() {
     private val logAdapter = LogAdapter { raw -> showLogDetailDialog(raw) }
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var activeDialog: AlertDialog? = null
-    private var pendingExportJson: String? = null
+
+    // 仅在前台可见时监听日志变更，实现收短信即时刷新；退到后台自动注销
+    private val logPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (ConfigManager.isLogKey(key)) {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    refreshLogs()
+                }
+            }
+        }
+    }
 
     private val smsPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -65,9 +76,8 @@ class MainActivity : AppCompatActivity() {
     private val exportFileLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        val payload = pendingExportJson
-        pendingExportJson = null
-        if (uri != null && payload != null) {
+        if (uri != null) {
+            val payload = ConfigManager.exportToJson(ConfigManager.load(this))
             writeConfigToFile(uri, payload)
         }
     }
@@ -118,10 +128,20 @@ class MainActivity : AppCompatActivity() {
         bindActions()
     }
 
+    override fun onStart() {
+        super.onStart()
+        ConfigManager.registerPrefsListener(this, logPrefsListener)
+    }
+
     override fun onResume() {
         super.onResume()
         refreshOverview()
         refreshLogs()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ConfigManager.unregisterPrefsListener(this, logPrefsListener)
     }
 
     override fun onDestroy() {
@@ -165,6 +185,7 @@ class MainActivity : AppCompatActivity() {
 
         channelsBinding.switchGotify.isChecked = cfg.gotifyEnabled
         channelsBinding.etGotifyUrl.setText(cfg.gotifyUrl)
+        channelsBinding.etGotifyUrl.error = null
         channelsBinding.etGotifyToken.setText(cfg.gotifyToken)
         channelsBinding.layoutGotifyFields.visibility = if (cfg.gotifyEnabled) View.VISIBLE else View.GONE
 
@@ -201,6 +222,21 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun validateGotifyUrlIfEnabled(cfg: ForwardConfig): Boolean {
+        if (!cfg.gotifyEnabled) {
+            channelsBinding.etGotifyUrl.error = null
+            return true
+        }
+        if (cfg.gotifyUrl.isNotBlank() && !SmsForwarder.isValidGotifyUrl(cfg.gotifyUrl)) {
+            channelsBinding.etGotifyUrl.error = "请输入有效的 http:// 或 https:// 服务器地址"
+            channelsBinding.etGotifyUrl.requestFocus()
+            showHint("Gotify 服务器地址格式无效，请检查协议头与拼写", Snackbar.LENGTH_LONG)
+            return false
+        }
+        channelsBinding.etGotifyUrl.error = null
+        return true
+    }
+
     private fun bindActions() {
         val jumpToSettings = View.OnClickListener {
             binding.viewPager.setCurrentItem(1, true)
@@ -224,9 +260,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         channelsBinding.switchGotify.setOnCheckedChangeListener { _, isChecked ->
+            if (!isChecked) channelsBinding.etGotifyUrl.error = null
             toggleCardSection(channelsBinding.cardGotify, channelsBinding.layoutGotifyFields, isChecked)
         }
 
+        channelsBinding.etGotifyUrl.doAfterTextChanged { channelsBinding.etGotifyUrl.error = null }
         channelsBinding.etSim1Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etSim2Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etTitleTemplate.doAfterTextChanged { updateTitlePreview() }
@@ -242,7 +280,9 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.btnImportClipboard.setOnClickListener { showClipboardImportDialog() }
 
         channelsBinding.btnSave.setOnClickListener {
-            ConfigManager.save(this, readConfigFromUi())
+            val cfg = readConfigFromUi()
+            if (!validateGotifyUrlIfEnabled(cfg)) return@setOnClickListener
+            ConfigManager.save(this, cfg)
             refreshOverview()
             showHint("配置已保存")
         }
@@ -281,7 +321,6 @@ class MainActivity : AppCompatActivity() {
         val cfg = readConfigFromUi()
         ConfigManager.save(this, cfg)
         refreshOverview()
-        pendingExportJson = ConfigManager.exportToJson(cfg)
         exportFileLauncher.launch("sms_forwarder_${LocalDate.now()}.json")
     }
 
@@ -429,11 +468,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTestDialog() {
         val cfg = readConfigFromUi()
+        if (!validateGotifyUrlIfEnabled(cfg)) return
         ConfigManager.save(this, cfg)
         refreshOverview()
 
         if (!SmsForwarder.isGotifyReady(cfg)) {
-            showHint("请先启用 Gotify 并填写服务器地址与 App Token")
+            showHint("请先启用 Gotify 并填写有效的服务器地址与 App Token")
             return
         }
 
@@ -529,10 +569,15 @@ class MainActivity : AppCompatActivity() {
                 connectTimeoutMs = SmsForwarder.WORKER_CONNECT_TIMEOUT_MS,
                 readTimeoutMs = SmsForwarder.WORKER_READ_TIMEOUT_MS
             )
-            val summary = if (result.success) "Gotify 推送成功" else "Gotify 失败(${result.detail})"
+            val summary = if (result.success) {
+                "Gotify 推送成功 (${result.elapsedMs}ms)"
+            } else {
+                "Gotify 失败(${result.detail}, ${result.elapsedMs}ms)"
+            }
             ConfigManager.appendLog(
                 appCtx,
-                "测试 [$testTitle] -> $summary\n${SmsForwarder.previewOf(body)}"
+                "测试 [$testTitle] -> $summary\n${SmsForwarder.previewOf(body)}",
+                sync = true
             )
             activityRef.get()?.runOnUiThread {
                 val act = activityRef.get() ?: return@runOnUiThread
@@ -596,8 +641,13 @@ class MainActivity : AppCompatActivity() {
 
         val cfg = ConfigManager.load(this)
         val gotifyReady = SmsForwarder.isGotifyReady(cfg)
+        val urlInvalid = cfg.gotifyEnabled && cfg.gotifyUrl.isNotBlank() && !SmsForwarder.isValidGotifyUrl(cfg.gotifyUrl)
 
-        overviewBinding.chipGotify.text = if (gotifyReady) "Gotify · 已启用" else "Gotify · 未启用"
+        overviewBinding.chipGotify.text = when {
+            gotifyReady -> "Gotify · 已启用"
+            urlInvalid -> "Gotify · 地址无效"
+            else -> "Gotify · 未启用"
+        }
         overviewBinding.chipGotify.alpha = if (gotifyReady) 1.0f else 0.6f
 
         val keywordCount = cfg.parsedKeywords.size
@@ -650,6 +700,10 @@ class MainActivity : AppCompatActivity() {
             !hasSms -> {
                 overviewBinding.tvSummaryTitle.text = "待授予短信权限"
                 overviewBinding.tvSummaryDesc.text = "请先在下方授予「短信接收权限」以启用监听"
+            }
+            urlInvalid -> {
+                overviewBinding.tvSummaryTitle.text = "Gotify 地址格式无效"
+                overviewBinding.tvSummaryDesc.text = "请切换到「转发设置」修正 http:// 或 https:// 服务器地址"
             }
             !gotifyReady -> {
                 overviewBinding.tvSummaryTitle.text = "尚未配置 Gotify"

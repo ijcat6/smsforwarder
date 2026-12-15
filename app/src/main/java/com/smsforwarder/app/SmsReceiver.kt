@@ -3,7 +3,6 @@ package com.smsforwarder.app
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Process
 import android.provider.Telephony
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadFactory
@@ -30,7 +29,7 @@ class SmsReceiver : BroadcastReceiver() {
         if (!SmsForwarder.isGotifyReady(config)) return
 
         val pendingResult = goAsync()
-        val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SmsForwarder.FAST_TOTAL_BUDGET_MS)
 
         try {
             executor.execute {
@@ -42,25 +41,35 @@ class SmsReceiver : BroadcastReceiver() {
                         if (!filter.allow) {
                             ConfigManager.appendLog(
                                 appCtx,
-                                "已过滤(${filter.reason}) $title\n${SmsForwarder.previewOf(body)}"
+                                "已过滤(${filter.reason}) $title\n${SmsForwarder.previewOf(body)}",
+                                sync = true
                             )
                             continue
                         }
 
-                        if (System.nanoTime() >= deadlineNs) {
+                        val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                        if (remainingMs < SmsForwarder.MIN_FAST_BUDGET_MS) {
                             ForwardWorker.enqueueRetry(appCtx, title, body)
                             ConfigManager.appendLog(
                                 appCtx,
-                                "$title -> 转后台补发\n${SmsForwarder.previewOf(body)}"
+                                "$title -> 转后台补发\n${SmsForwarder.previewOf(body)}",
+                                sync = true
                             )
                         } else {
-                            SmsForwarder.dispatch(appCtx, config, title, body)
+                            SmsForwarder.dispatch(
+                                context = appCtx,
+                                config = config,
+                                title = title,
+                                body = body,
+                                maxBudgetMs = remainingMs
+                            )
                         }
                     }
                 } catch (t: Throwable) {
                     ConfigManager.appendLog(
                         appCtx,
-                        "转发异常: ${t.message ?: t.javaClass.simpleName}"
+                        "转发异常: ${t.message ?: t.javaClass.simpleName}",
+                        sync = true
                     )
                 } finally {
                     pendingResult.finish()
@@ -89,13 +98,10 @@ class SmsReceiver : BroadcastReceiver() {
         )
 
         private val threadFactory = ThreadFactory { runnable ->
-            Thread({
-                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                runnable.run()
-            }, "sms-forward-io")
+            Thread(runnable, "sms-forward-io")
         }
 
-        // 空闲 15 秒自动回收线程，降低静默期内存与调度开销
+        // 空闲 15 秒自动回收线程，保持默认优先级缩短唤醒尾态
         private val executor = ThreadPoolExecutor(
             1,
             1,

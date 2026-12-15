@@ -69,7 +69,7 @@ class LogAdapter(
             BadgeStyle("测试失败", R.color.status_err_bg, R.color.status_err_fg)
         header.startsWith("导入配置") ->
             BadgeStyle("配置恢复", R.color.status_info_bg, R.color.status_info_fg)
-        header.startsWith("补发成功") || header.endsWith("-> OK") ->
+        header.startsWith("补发成功") || header.contains("-> OK") ->
             BadgeStyle("已转发", R.color.status_ok_bg, R.color.status_ok_fg)
         header.contains("可能已送达") ->
             BadgeStyle("可能送达", R.color.status_warn_bg, R.color.status_warn_fg)
