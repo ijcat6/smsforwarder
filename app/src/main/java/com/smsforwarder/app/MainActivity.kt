@@ -19,7 +19,6 @@ import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.view.View
 import android.view.ViewGroup
-import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -57,8 +56,8 @@ class MainActivity : AppCompatActivity() {
     private val logAdapter = LogAdapter { raw -> showLogDetailDialog(raw) }
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var activeDialog: AlertDialog? = null
+    private var showErrorsOnly = false
 
-    // 仅在前台可见时监听日志变更，实现收短信即时刷新；退到后台自动注销
     private val logPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (ConfigManager.isLogKey(key)) {
             runOnUiThread {
@@ -243,18 +242,36 @@ class MainActivity : AppCompatActivity() {
         }
         overviewBinding.chipGotify.setOnClickListener(jumpToSettings)
         overviewBinding.chipFilter.setOnClickListener(jumpToSettings)
+        overviewBinding.btnQuickTest.setOnClickListener { showTestDialog() }
+
+        overviewBinding.chipSmsPerm.setOnClickListener {
+            if (!hasSmsPermission()) {
+                smsPermissionLauncher.launch(Manifest.permission.RECEIVE_SMS)
+            } else {
+                showHint("短信接收权限已授权")
+            }
+        }
+        overviewBinding.chipBatteryOpt.setOnClickListener {
+            if (!isIgnoringBatteryOpt()) {
+                openBatteryOptimizationSettings()
+            } else {
+                showHint("已加入系统电池优化白名单")
+            }
+        }
 
         overviewBinding.btnGrantSms.setOnClickListener {
             smsPermissionLauncher.launch(Manifest.permission.RECEIVE_SMS)
         }
         overviewBinding.btnIgnoreBattery.setOnClickListener {
-            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = Uri.parse("package:$packageName")
-            }
-            startActivity(intent)
+            openBatteryOptimizationSettings()
+        }
+        overviewBinding.btnToggleErrors.setOnClickListener {
+            showErrorsOnly = !showErrorsOnly
+            refreshLogs()
         }
         overviewBinding.btnClearLogs.setOnClickListener {
             ConfigManager.clearLogs(this)
+            showErrorsOnly = false
             refreshLogs()
             showHint("日志已清空")
         }
@@ -268,6 +285,10 @@ class MainActivity : AppCompatActivity() {
         channelsBinding.etSim1Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etSim2Name.doAfterTextChanged { updateTitlePreview() }
         channelsBinding.etTitleTemplate.doAfterTextChanged { updateTitlePreview() }
+
+        channelsBinding.chipVarSim.setOnClickListener { insertTemplateVar("{sim}") }
+        channelsBinding.chipVarSender.setOnClickListener { insertTemplateVar("{sender}") }
+        channelsBinding.chipVarSlot.setOnClickListener { insertTemplateVar("{slot}") }
 
         channelsBinding.toggleFilterMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -287,6 +308,35 @@ class MainActivity : AppCompatActivity() {
             showHint("配置已保存")
         }
         channelsBinding.btnTest.setOnClickListener { showTestDialog() }
+    }
+
+    private fun hasSmsPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECEIVE_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isIgnoringBatteryOpt(): Boolean {
+        val pm = getSystemService(PowerManager::class.java)
+        return pm != null && pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        startActivity(intent)
+    }
+
+    private fun insertTemplateVar(token: String) {
+        val et = channelsBinding.etTitleTemplate
+        val editable = et.text ?: return
+        val start = et.selectionStart.coerceAtLeast(0)
+        val end = et.selectionEnd.coerceAtLeast(0)
+        val min = minOf(start, end)
+        val max = maxOf(start, end)
+        editable.replace(min, max, token)
+        et.requestFocus()
     }
 
     private fun showLogDetailDialog(raw: String) {
@@ -455,8 +505,8 @@ class MainActivity : AppCompatActivity() {
     private fun updateFilterUi(checkedId: Int, animate: Boolean) {
         val showFields = checkedId != R.id.btn_filter_off
         channelsBinding.tvFilterHint.text = when (checkedId) {
-            R.id.btn_filter_include -> "白名单模式：仅转发包含下方任一关键词的短信（留空则全部转发）"
-            R.id.btn_filter_exclude -> "黑名单模式：包含下方任一关键词的短信将被拦截不转发"
+            R.id.btn_filter_include -> "白名单：仅转发包含任一关键词的短信（留空则全部转发）"
+            R.id.btn_filter_exclude -> "黑名单：包含任一关键词的短信将被拦截不转发"
             else -> ""
         }
         if (animate) {
@@ -468,11 +518,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTestDialog() {
         val cfg = readConfigFromUi()
-        if (!validateGotifyUrlIfEnabled(cfg)) return
+        if (!validateGotifyUrlIfEnabled(cfg)) {
+            binding.viewPager.setCurrentItem(1, true)
+            return
+        }
         ConfigManager.save(this, cfg)
         refreshOverview()
 
         if (!SmsForwarder.isGotifyReady(cfg)) {
+            binding.viewPager.setCurrentItem(1, true)
             showHint("请先启用 Gotify 并填写有效的服务器地址与 App Token")
             return
         }
@@ -535,6 +589,13 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun setTestingUi(testing: Boolean) {
+        channelsBinding.btnTest.isEnabled = !testing
+        channelsBinding.btnTest.text = if (testing) "发送中..." else "发送测试"
+        overviewBinding.btnQuickTest.isEnabled = !testing
+        overviewBinding.btnQuickTest.text = if (testing) "发送中" else "测试"
+    }
+
     private fun executeCustomTest(
         cfg: ForwardConfig,
         slot: Int,
@@ -556,8 +617,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        channelsBinding.btnTest.isEnabled = false
-        channelsBinding.btnTest.text = "发送中..."
+        setTestingUi(true)
         val appCtx = applicationContext
         val activityRef = WeakReference(this)
 
@@ -582,8 +642,7 @@ class MainActivity : AppCompatActivity() {
             activityRef.get()?.runOnUiThread {
                 val act = activityRef.get() ?: return@runOnUiThread
                 if (act.isFinishing || act.isDestroyed) return@runOnUiThread
-                act.channelsBinding.btnTest.isEnabled = true
-                act.channelsBinding.btnTest.text = "发送测试"
+                act.setTestingUi(false)
                 act.refreshOverview()
                 act.refreshLogs()
                 act.showHint(summary, Snackbar.LENGTH_LONG)
@@ -597,64 +656,47 @@ class MainActivity : AppCompatActivity() {
         val tpl = channelsBinding.etTitleTemplate.text?.toString().orEmpty()
         val p1 = SmsForwarder.formatTitle(sim1, sim2, tpl, 0, "10086")
         val p2 = SmsForwarder.formatTitle(sim1, sim2, tpl, 1, "10010")
-        channelsBinding.tvTitlePreview.text = "效果预览：\n卡1 → $p1\n卡2 → $p2"
+        channelsBinding.tvTitlePreview.text = "预览：卡1 → $p1\n   卡2 → $p2"
     }
 
     private fun toggleCardSection(card: ViewGroup, section: View, expand: Boolean) {
-        val transition = AutoTransition().apply { duration = 160L }
+        val transition = AutoTransition().apply { duration = 150L }
         TransitionManager.beginDelayedTransition(card, transition)
         section.visibility = if (expand) View.VISIBLE else View.GONE
     }
 
-    private fun applyStatusPill(view: TextView, text: String, bgRes: Int, fgRes: Int) {
-        view.text = text
-        view.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, bgRes))
-        view.setTextColor(ContextCompat.getColor(this, fgRes))
-    }
-
     private fun refreshOverview() {
-        val hasSms = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.RECEIVE_SMS
-        ) == PackageManager.PERMISSION_GRANTED
-        overviewBinding.tvSmsStatus.text = if (hasSms) "收到短信自动唤醒转发" else "未授权，无法监听新短信"
-        overviewBinding.btnGrantSms.visibility = if (hasSms) View.GONE else View.VISIBLE
-        overviewBinding.tvSmsBadge.visibility = if (hasSms) View.VISIBLE else View.GONE
-        if (hasSms) {
-            applyStatusPill(overviewBinding.tvSmsBadge, "已授权", R.color.status_ok_bg, R.color.status_ok_fg)
-        }
+        val hasSms = hasSmsPermission()
+        val ignoring = isIgnoringBatteryOpt()
 
-        val pm = getSystemService(PowerManager::class.java)
-        val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
-        overviewBinding.tvBatteryStatus.text =
-            if (ignoring) "休眠唤醒后可正常联网推送" else "未加入，息屏深度休眠时可能延迟发送"
-        overviewBinding.btnIgnoreBattery.visibility = if (ignoring) View.GONE else View.VISIBLE
-        overviewBinding.tvBatteryBadge.visibility = if (ignoring) View.VISIBLE else View.GONE
-        if (ignoring) {
-            applyStatusPill(overviewBinding.tvBatteryBadge, "已加入", R.color.status_ok_bg, R.color.status_ok_fg)
-        }
+        // 仅在缺少权限或未加白名单时展示引导卡，就绪后自动隐藏释放日志视口
+        val needAction = !hasSms || !ignoring
+        overviewBinding.cardActionRequired.visibility = if (needAction) View.VISIBLE else View.GONE
+        overviewBinding.rowGrantSms.visibility = if (hasSms) View.GONE else View.VISIBLE
+        overviewBinding.rowIgnoreBattery.visibility = if (ignoring) View.GONE else View.VISIBLE
+        overviewBinding.dividerActionRows.visibility = if (!hasSms && !ignoring) View.VISIBLE else View.GONE
 
-        if (hasSms && ignoring) {
-            applyStatusPill(overviewBinding.tvEnvBadge, "全部就绪", R.color.status_ok_bg, R.color.status_ok_fg)
-        } else {
-            applyStatusPill(overviewBinding.tvEnvBadge, "待处理", R.color.status_warn_bg, R.color.status_warn_fg)
-        }
+        overviewBinding.chipSmsPerm.text = if (hasSms) "短信 ✓" else "短信 未授"
+        overviewBinding.chipSmsPerm.alpha = if (hasSms) 1.0f else 0.7f
+        overviewBinding.chipBatteryOpt.text = if (ignoring) "白名单 ✓" else "白名单 未加"
+        overviewBinding.chipBatteryOpt.alpha = if (ignoring) 1.0f else 0.7f
 
         val cfg = ConfigManager.load(this)
         val gotifyReady = SmsForwarder.isGotifyReady(cfg)
         val urlInvalid = cfg.gotifyEnabled && cfg.gotifyUrl.isNotBlank() && !SmsForwarder.isValidGotifyUrl(cfg.gotifyUrl)
 
         overviewBinding.chipGotify.text = when {
-            gotifyReady -> "Gotify · 已启用"
-            urlInvalid -> "Gotify · 地址无效"
-            else -> "Gotify · 未启用"
+            gotifyReady -> "Gotify ✓"
+            urlInvalid -> "Gotify 地址错"
+            else -> "Gotify 未启"
         }
-        overviewBinding.chipGotify.alpha = if (gotifyReady) 1.0f else 0.6f
+        overviewBinding.chipGotify.alpha = if (gotifyReady) 1.0f else 0.65f
 
         val keywordCount = cfg.parsedKeywords.size
         val filterChipText = when {
-            keywordCount == 0 || cfg.filterMode == ConfigManager.FILTER_OFF -> "过滤 · 关闭"
-            cfg.filterMode == ConfigManager.FILTER_INCLUDE -> "白名单 · ${keywordCount}词"
-            else -> "黑名单 · ${keywordCount}词"
+            keywordCount == 0 || cfg.filterMode == ConfigManager.FILTER_OFF -> "过滤 关"
+            cfg.filterMode == ConfigManager.FILTER_INCLUDE -> "白名单 ${keywordCount}词"
+            else -> "黑名单 ${keywordCount}词"
         }
         overviewBinding.chipFilter.text = filterChipText
         overviewBinding.chipFilter.alpha =
@@ -699,31 +741,57 @@ class MainActivity : AppCompatActivity() {
         when {
             !hasSms -> {
                 overviewBinding.tvSummaryTitle.text = "待授予短信权限"
-                overviewBinding.tvSummaryDesc.text = "请先在下方授予「短信接收权限」以启用监听"
+                overviewBinding.tvSummaryDesc.text = "点击下方「去授权」后即可监听并转发短信"
             }
             urlInvalid -> {
                 overviewBinding.tvSummaryTitle.text = "Gotify 地址格式无效"
-                overviewBinding.tvSummaryDesc.text = "请切换到「转发设置」修正 http:// 或 https:// 服务器地址"
+                overviewBinding.tvSummaryDesc.text = "左滑进入「转发设置」修正服务器 URL"
             }
             !gotifyReady -> {
                 overviewBinding.tvSummaryTitle.text = "尚未配置 Gotify"
-                overviewBinding.tvSummaryDesc.text = "左滑或切换到「转发设置」启用并填写服务器信息"
+                overviewBinding.tvSummaryDesc.text = "左滑进入「转发设置」填写地址与 Token"
             }
             else -> {
                 overviewBinding.tvSummaryTitle.text = "转发服务已就绪"
-                overviewBinding.tvSummaryDesc.text = "静默待机零常驻，收到短信后通过 Gotify 极速推送"
+                overviewBinding.tvSummaryDesc.text = "事件驱动零常驻 · 静默低耗电运行中"
             }
         }
     }
 
+    private fun isAbnormalLog(raw: String): Boolean {
+        val header = raw.substringBefore('\n')
+        return header.contains("失败") ||
+            header.contains("异常") ||
+            header.contains("重试") ||
+            header.contains("离线") ||
+            header.contains("可能已送达") ||
+            header.contains("转后台补发")
+    }
+
     private fun refreshLogs() {
-        val logs = ConfigManager.getLogList(this)
-        val isEmpty = logs.isEmpty()
-        overviewBinding.tvLogCount.text = "${logs.size}/20"
+        val allLogs = ConfigManager.getLogList(this)
+        val displayLogs = if (showErrorsOnly) allLogs.filter(::isAbnormalLog) else allLogs
+
+        overviewBinding.btnToggleErrors.text = if (showErrorsOnly) "看全部" else "仅异常"
+        overviewBinding.btnToggleErrors.visibility = if (allLogs.isEmpty()) View.GONE else View.VISIBLE
+        overviewBinding.btnClearLogs.visibility = if (allLogs.isEmpty()) View.GONE else View.VISIBLE
+        overviewBinding.tvLogCount.text = if (showErrorsOnly) {
+            "${displayLogs.size}/${allLogs.size}"
+        } else {
+            "${allLogs.size}/${ConfigManager.MAX_LOGS}"
+        }
+
+        val isEmpty = displayLogs.isEmpty()
         overviewBinding.tvLogsEmpty.visibility = if (isEmpty) View.VISIBLE else View.GONE
-        overviewBinding.btnClearLogs.visibility = if (isEmpty) View.GONE else View.VISIBLE
         overviewBinding.rvLogs.visibility = if (isEmpty) View.GONE else View.VISIBLE
-        logAdapter.submitList(logs)
+        if (isEmpty) {
+            overviewBinding.tvLogsEmpty.text = if (showErrorsOnly && allLogs.isNotEmpty()) {
+                "当前无异常或待补发记录"
+            } else {
+                "暂无转发记录\n收到短信或点击上方「测试」后实时显示，点击条目可看全文"
+            }
+        }
+        logAdapter.submitList(displayLogs)
     }
 
     private fun showHint(message: String, duration: Int = Snackbar.LENGTH_SHORT) {

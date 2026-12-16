@@ -5,28 +5,29 @@
     android:layout_height="match_parent"
     android:background="?attr/colorSurfaceContainerLow"
     android:clipToPadding="false"
-    android:padding="16dp">
+    android:padding="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <!-- 顶部状态总览卡 -->
+        <!-- 顶部状态与快捷状态胶囊卡 -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/card_summary"
             style="@style/Widget.Material3.CardView.Filled"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
-            app:cardCornerRadius="22dp"
+            android:layout_marginBottom="10dp"
+            app:cardCornerRadius="18dp"
             app:strokeWidth="0dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="18dp">
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="12dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -36,17 +37,18 @@
 
                     <ImageView
                         android:id="@+id/iv_summary_icon"
-                        android:layout_width="42dp"
-                        android:layout_height="42dp"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
                         android:background="@drawable/bg_pill_badge"
                         android:contentDescription="运行状态图标"
-                        android:padding="9dp"
+                        android:padding="7dp"
                         android:src="@drawable/ic_check_circle" />
 
                     <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="14dp"
+                        android:layout_marginStart="10dp"
+                        android:layout_marginEnd="8dp"
                         android:layout_weight="1"
                         android:orientation="vertical">
 
@@ -55,52 +57,98 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="检测运行状态..."
-                            android:textAppearance="?attr/textAppearanceTitleMedium"
+                            android:textAppearance="?attr/textAppearanceTitleSmall"
                             android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/tv_summary_desc"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
+                            android:layout_marginTop="1dp"
                             android:alpha="0.88"
+                            android:ellipsize="end"
+                            android:maxLines="1"
                             android:textAppearance="?attr/textAppearanceBodySmall" />
                     </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_quick_test"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="12dp"
+                        android:text="测试"
+                        android:textSize="12sp"
+                        app:cornerRadius="10dp" />
                 </LinearLayout>
 
                 <com.google.android.material.chip.ChipGroup
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    app:chipSpacingHorizontal="8dp">
+                    android:layout_marginTop="10dp"
+                    app:chipSpacingHorizontal="6dp"
+                    app:chipSpacingVertical="4dp">
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_gotify"
                         style="@style/Widget.Material3.Chip.Assist"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:minHeight="28dp"
                         android:text="Gotify"
-                        app:chipCornerRadius="10dp" />
+                        android:textSize="11.5sp"
+                        app:chipCornerRadius="8dp"
+                        app:chipMinTouchTargetSize="0dp" />
 
                     <com.google.android.material.chip.Chip
                         android:id="@+id/chip_filter"
                         style="@style/Widget.Material3.Chip.Assist"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="不过滤"
-                        app:chipCornerRadius="10dp" />
+                        android:minHeight="28dp"
+                        android:text="过滤"
+                        android:textSize="11.5sp"
+                        app:chipCornerRadius="8dp"
+                        app:chipMinTouchTargetSize="0dp" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chip_sms_perm"
+                        style="@style/Widget.Material3.Chip.Assist"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="28dp"
+                        android:text="短信"
+                        android:textSize="11.5sp"
+                        app:chipCornerRadius="8dp"
+                        app:chipMinTouchTargetSize="0dp" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chip_battery_opt"
+                        style="@style/Widget.Material3.Chip.Assist"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="28dp"
+                        android:text="白名单"
+                        android:textSize="11.5sp"
+                        app:chipCornerRadius="8dp"
+                        app:chipMinTouchTargetSize="0dp" />
                 </com.google.android.material.chip.ChipGroup>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- 运行环境与权限检查卡 -->
+        <!-- 仅在缺失权限或未加电池白名单时显示，就绪后自动隐藏释放日志空间 -->
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/card_action_required"
             style="@style/Widget.Material3.CardView.Outlined"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
+            android:layout_marginBottom="10dp"
+            android:visibility="gone"
             app:cardBackgroundColor="?attr/colorSurface"
-            app:cardCornerRadius="20dp"
+            app:cardCornerRadius="16dp"
             app:strokeColor="?attr/colorOutlineVariant"
             app:strokeWidth="1dp">
 
@@ -108,9 +156,11 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="10dp">
 
                 <LinearLayout
+                    android:id="@+id/row_grant_sms"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
@@ -119,138 +169,71 @@
                     <TextView
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_marginEnd="10dp"
                         android:layout_weight="1"
-                        android:text="运行环境与权限"
-                        android:textAppearance="?attr/textAppearanceTitleSmall"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tv_env_badge"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_pill_badge"
-                        android:paddingHorizontal="10dp"
-                        android:paddingVertical="3dp"
-                        android:text="检测中"
-                        android:textAppearance="?attr/textAppearanceLabelSmall"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="12dp"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="短信接收权限"
-                            android:textAppearance="?attr/textAppearanceBodyLarge" />
-
-                        <TextView
-                            android:id="@+id/tv_sms_status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="检测中"
-                            android:textAppearance="?attr/textAppearanceBodySmall"
-                            android:textColor="?attr/colorOnSurfaceVariant" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/tv_sms_badge"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_pill_badge"
-                        android:paddingHorizontal="10dp"
-                        android:paddingVertical="4dp"
-                        android:text="已授权"
-                        android:textAppearance="?attr/textAppearanceLabelSmall"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
+                        android:text="尚未授予「短信接收权限」，无法监听新短信"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurface" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btn_grant_sms"
                         style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        android:layout_height="34dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="12dp"
                         android:text="去授权"
-                        app:cornerRadius="12dp" />
+                        android:textSize="12sp"
+                        app:cornerRadius="10dp" />
                 </LinearLayout>
 
                 <com.google.android.material.divider.MaterialDivider
+                    android:id="@+id/divider_action_rows"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginVertical="12dp" />
+                    android:layout_marginVertical="8dp" />
 
                 <LinearLayout
+                    android:id="@+id/row_ignore_battery"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
-                    <LinearLayout
+                    <TextView
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="12dp"
+                        android:layout_marginEnd="10dp"
                         android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="电池优化白名单"
-                            android:textAppearance="?attr/textAppearanceBodyLarge" />
-
-                        <TextView
-                            android:id="@+id/tv_battery_status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="检测中"
-                            android:textAppearance="?attr/textAppearanceBodySmall"
-                            android:textColor="?attr/colorOnSurfaceVariant" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/tv_battery_badge"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_pill_badge"
-                        android:paddingHorizontal="10dp"
-                        android:paddingVertical="4dp"
-                        android:text="已加入"
-                        android:textAppearance="?attr/textAppearanceLabelSmall"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
+                        android:text="未加入电池优化白名单，息屏休眠可能延迟"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurface" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btn_ignore_battery"
                         style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        android:layout_height="34dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="12dp"
                         android:text="去设置"
-                        app:cornerRadius="12dp" />
+                        android:textSize="12sp"
+                        app:cornerRadius="10dp" />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- 最近转发日志卡 -->
+        <!-- 转发记录大视口卡片 -->
         <com.google.android.material.card.MaterialCardView
             style="@style/Widget.Material3.CardView.Outlined"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             app:cardBackgroundColor="?attr/colorSurface"
-            app:cardCornerRadius="20dp"
+            app:cardCornerRadius="18dp"
             app:strokeColor="?attr/colorOutlineVariant"
             app:strokeWidth="1dp">
 
@@ -258,7 +241,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:paddingHorizontal="12dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="8dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -269,7 +254,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="最近转发记录"
+                        android:text="转发记录"
                         android:textAppearance="?attr/textAppearanceTitleSmall"
                         android:textStyle="bold" />
 
@@ -277,13 +262,13 @@
                         android:id="@+id/tv_log_count"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
+                        android:layout_marginStart="6dp"
                         android:background="@drawable/bg_pill_badge"
                         android:backgroundTint="?attr/colorSurfaceContainerHigh"
                         android:fontFamily="monospace"
-                        android:paddingHorizontal="8dp"
+                        android:paddingHorizontal="7dp"
                         android:paddingVertical="2dp"
-                        android:text="0/20"
+                        android:text="0/50"
                         android:textAppearance="?attr/textAppearanceLabelSmall"
                         android:textColor="?attr/colorOnSurfaceVariant" />
 
@@ -293,24 +278,41 @@
                         android:layout_weight="1" />
 
                     <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btn_toggle_errors"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="8dp"
+                        android:text="仅异常"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
                         android:id="@+id/btn_clear_logs"
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:minHeight="36dp"
-                        android:text="清空" />
+                        android:layout_height="32dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="8dp"
+                        android:text="清空"
+                        android:textSize="12sp" />
                 </LinearLayout>
 
                 <TextView
                     android:id="@+id/tv_logs_empty"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="8dp"
+                    android:layout_marginBottom="4dp"
                     android:background="@drawable/bg_rounded_panel"
                     android:gravity="center"
-                    android:lineSpacingExtra="4dp"
-                    android:padding="22dp"
-                    android:text="暂无转发记录\n收到短信或发送测试后将显示在这里，点击记录可查看详情"
+                    android:lineSpacingExtra="3dp"
+                    android:padding="18dp"
+                    android:text="暂无转发记录\n收到短信或点击上方「测试」后实时显示，点击条目可看全文"
                     android:textAppearance="?attr/textAppearanceBodySmall"
                     android:textColor="?attr/colorOnSurfaceVariant" />
 
@@ -318,7 +320,7 @@
                     android:id="@+id/rv_logs"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginTop="4dp"
                     android:nestedScrollingEnabled="false"
                     android:overScrollMode="never" />
             </LinearLayout>

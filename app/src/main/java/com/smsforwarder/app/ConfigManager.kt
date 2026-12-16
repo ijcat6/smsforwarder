@@ -36,13 +36,13 @@ object ConfigManager {
     const val FILTER_OFF = "off"
     const val FILTER_INCLUDE = "include"
     const val FILTER_EXCLUDE = "exclude"
+    const val MAX_LOGS = 50
 
     private const val CONFIG_SCHEMA = "sms_forwarder_config"
     private const val CONFIG_SCHEMA_VERSION = 1
 
     private const val PREFS_NAME = "sms_forwarder_prefs"
     private const val KEY_LOGS = "recent_logs"
-    private const val MAX_LOGS = 20
 
     private val logTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss")
 
@@ -189,9 +189,6 @@ object ConfigManager {
             .apply()
     }
 
-    /**
-     * 后台线程调用时传 sync = true，确保广播/Worker 结束前日志同步落盘不丢失
-     */
     @Synchronized
     fun appendLog(context: Context, message: String, sync: Boolean = false) {
         val current = getLogList(context)

@@ -26,12 +26,12 @@ class LogAdapter(
     override fun onBindViewHolder(holder: LogViewHolder, position: Int) {
         val raw = getItem(position)
         val closeBracket = raw.indexOf(']')
-        val timePart = if (raw.startsWith("[") && closeBracket > 0) {
+        val fullTime = if (raw.startsWith("[") && closeBracket > 0) {
             raw.substring(1, closeBracket)
         } else {
             ""
         }
-        val contentPart = if (timePart.isNotEmpty()) {
+        val contentPart = if (fullTime.isNotEmpty()) {
             raw.substring(closeBracket + 1).trim()
         } else {
             raw
@@ -43,15 +43,22 @@ class LogAdapter(
         val badge = resolveBadge(header)
         val ctx = holder.binding.root.context
 
+        // 列表右侧省略秒数腾出标题空间，点击弹窗查看完整精确时间
+        val compactTime = if (fullTime.length >= 11) fullTime.substring(0, 11) else fullTime
+        val compactHeader = header
+            .replace(" -> OK ", " · ")
+            .removeSuffix(" -> OK")
+            .replace(" -> Gotify 推送成功 ", " · ")
+
         with(holder.binding) {
             tvLogBadge.text = badge.label
             tvLogBadge.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, badge.bgRes))
             tvLogBadge.setTextColor(ContextCompat.getColor(ctx, badge.fgRes))
 
-            tvLogTime.text = timePart
-            tvLogTime.visibility = if (timePart.isNotEmpty()) View.VISIBLE else View.GONE
+            tvLogTime.text = compactTime
+            tvLogTime.visibility = if (compactTime.isNotEmpty()) View.VISIBLE else View.GONE
 
-            tvLogHeader.text = header
+            tvLogHeader.text = compactHeader
 
             tvLogPreview.text = preview
             tvLogPreview.visibility = if (preview.isNotBlank()) View.VISIBLE else View.GONE
@@ -64,17 +71,17 @@ class LogAdapter(
         header.startsWith("测试已过滤") || header.startsWith("已过滤") ->
             BadgeStyle("已过滤", R.color.status_muted_bg, R.color.status_muted_fg)
         header.startsWith("测试") && header.contains("成功") ->
-            BadgeStyle("测试成功", R.color.status_info_bg, R.color.status_info_fg)
+            BadgeStyle("测试", R.color.status_info_bg, R.color.status_info_fg)
         header.startsWith("测试") ->
-            BadgeStyle("测试失败", R.color.status_err_bg, R.color.status_err_fg)
+            BadgeStyle("测败", R.color.status_err_bg, R.color.status_err_fg)
         header.startsWith("导入配置") ->
-            BadgeStyle("配置恢复", R.color.status_info_bg, R.color.status_info_fg)
+            BadgeStyle("恢复", R.color.status_info_bg, R.color.status_info_fg)
         header.startsWith("补发成功") || header.contains("-> OK") ->
-            BadgeStyle("已转发", R.color.status_ok_bg, R.color.status_ok_fg)
+            BadgeStyle("已转", R.color.status_ok_bg, R.color.status_ok_fg)
         header.contains("可能已送达") ->
-            BadgeStyle("可能送达", R.color.status_warn_bg, R.color.status_warn_fg)
+            BadgeStyle("疑达", R.color.status_warn_bg, R.color.status_warn_fg)
         header.startsWith("补发重试") || header.contains("离线") || header.contains("重试中") || header.contains("转后台补发") ->
-            BadgeStyle("待补发", R.color.status_warn_bg, R.color.status_warn_fg)
+            BadgeStyle("补发", R.color.status_warn_bg, R.color.status_warn_fg)
         header.contains("失败") || header.contains("异常") ->
             BadgeStyle("失败", R.color.status_err_bg, R.color.status_err_fg)
         else ->

@@ -93,15 +93,16 @@ class SmsReceiver : BroadcastReceiver() {
             "android.telephony.extra.SLOT_INDEX",
             "slot",
             "phone",
+            "phone_id",
             "simSlot",
-            "simId"
+            "simId",
+            "com.android.phone.extra.slot"
         )
 
         private val threadFactory = ThreadFactory { runnable ->
             Thread(runnable, "sms-forward-io")
         }
 
-        // 空闲 15 秒自动回收线程，保持默认优先级缩短唤醒尾态
         private val executor = ThreadPoolExecutor(
             1,
             1,
