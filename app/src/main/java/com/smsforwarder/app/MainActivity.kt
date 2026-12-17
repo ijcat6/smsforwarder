@@ -32,6 +32,7 @@ import com.google.android.material.divider.MaterialDividerItemDecoration
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayout
 import com.smsforwarder.app.databinding.ActivityMainBinding
+import com.smsforwarder.app.databinding.DialogTestSmsBinding
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
@@ -245,10 +246,10 @@ class MainActivity : AppCompatActivity() {
             refreshOverview()
             showHint("配置已保存")
         }
-        ch.btnTest.setOnClickListener { sendTestMessage() }
+        ch.btnTest.setOnClickListener { showTestDialog() }
     }
 
-    private fun sendTestMessage() {
+    private fun showTestDialog() {
         val cfg = readConfigFromUi()
         if (!validateGotifyUrlIfEnabled(cfg)) return
         ConfigManager.save(this, cfg)
@@ -259,18 +260,95 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val testTitle = SmsForwarder.formatTitle(cfg, 0, "10086")
-        val testBody = "Gotify 转发连通性测试正常。"
+        val dialogBinding = DialogTestSmsBinding.inflate(layoutInflater)
+        val draft = ConfigManager.loadTestDraft(this)
+
+        dialogBinding.btnTestSlot1.text = cfg.sim1Name.ifBlank { ConfigManager.DEFAULT_SIM1_NAME }
+        dialogBinding.btnTestSlot2.text = cfg.sim2Name.ifBlank { ConfigManager.DEFAULT_SIM2_NAME }
+        dialogBinding.toggleTestSlot.check(
+            if (draft.slot == 1) R.id.btn_test_slot2 else R.id.btn_test_slot1
+        )
+        dialogBinding.etTestSender.setText(draft.sender)
+        dialogBinding.etTestBody.setText(draft.body)
+
+        val filterActive = cfg.filterMode != ConfigManager.FILTER_OFF && cfg.parsedKeywords.isNotEmpty()
+        dialogBinding.cbTestFilter.visibility = if (filterActive) View.VISIBLE else View.GONE
+        dialogBinding.cbTestFilter.isChecked = false
+
+        fun updateDialogPreview() {
+            val slot = if (dialogBinding.toggleTestSlot.checkedButtonId == R.id.btn_test_slot2) 1 else 0
+            val sender = dialogBinding.etTestSender.text?.toString()?.trim()
+                .orEmpty().ifBlank { ConfigManager.DEFAULT_TEST_SENDER }
+            val title = SmsForwarder.formatTitle(cfg, slot, sender)
+            dialogBinding.tvTestTitlePreview.text = "推送标题预览：$title"
+        }
+
+        updateDialogPreview()
+        dialogBinding.toggleTestSlot.addOnButtonCheckedListener { _, _, isChecked ->
+            if (isChecked) updateDialogPreview()
+        }
+        dialogBinding.etTestSender.doAfterTextChanged { updateDialogPreview() }
+
+        activeDialog?.dismiss()
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("自定义 Gotify 测试")
+            .setView(dialogBinding.root)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("发送", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val slot = if (dialogBinding.toggleTestSlot.checkedButtonId == R.id.btn_test_slot2) 1 else 0
+                val sender = dialogBinding.etTestSender.text?.toString()?.trim()
+                    .orEmpty().ifBlank { ConfigManager.DEFAULT_TEST_SENDER }
+                val body = dialogBinding.etTestBody.text?.toString()?.trim().orEmpty()
+                if (body.isEmpty()) {
+                    dialogBinding.etTestBody.error = "请输入测试内容"
+                    return@setOnClickListener
+                }
+                val applyFilter = filterActive && dialogBinding.cbTestFilter.isChecked
+                ConfigManager.saveTestDraft(this, TestDraft(slot, sender, body))
+                dialog.dismiss()
+                executeCustomTest(cfg, slot, sender, body, applyFilter)
+            }
+        }
+
+        activeDialog = dialog
+        dialog.show()
+    }
+
+    private fun executeCustomTest(
+        cfg: ForwardConfig,
+        slot: Int,
+        sender: String,
+        body: String,
+        applyFilter: Boolean
+    ) {
+        val testTitle = SmsForwarder.formatTitle(cfg, slot, sender)
+        if (applyFilter) {
+            val filter = SmsForwarder.evaluateFilter(cfg, sender, body)
+            if (!filter.allow) {
+                ConfigManager.appendLog(
+                    this,
+                    "测试已过滤(${filter.reason}) [$testTitle]\n${SmsForwarder.previewOf(body)}"
+                )
+                refreshLogs()
+                showHint("已被过滤规则拦截（${filter.reason}），未发起推送", Snackbar.LENGTH_LONG)
+                return
+            }
+        }
+
         binding.pageChannels.btnTest.isEnabled = false
         binding.pageChannels.btnTest.text = "发送中..."
-
         val appCtx = applicationContext
         val activityRef = WeakReference(this)
+
         testExecutor.execute {
             val result = SmsForwarder.sendGotify(
                 config = cfg,
                 title = testTitle,
-                body = testBody,
+                body = body,
                 connectTimeoutMs = SmsForwarder.WORKER_CONNECT_TIMEOUT_MS,
                 readTimeoutMs = SmsForwarder.WORKER_READ_TIMEOUT_MS
             )
@@ -281,7 +359,7 @@ class MainActivity : AppCompatActivity() {
             }
             ConfigManager.appendLog(
                 appCtx,
-                "测试 [$testTitle] -> $summary\n$testBody",
+                "测试 [$testTitle] -> $summary\n${SmsForwarder.previewOf(body)}",
                 sync = true
             )
             activityRef.get()?.runOnUiThread {

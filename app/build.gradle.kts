@@ -11,8 +11,10 @@ android {
         applicationId = "com.smsforwarder.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 13
-        versionName = "2.1.0"
+        versionCode = 14
+        versionName = "2.1.1"
+        // 剔除 Material / AppCompat 中 70+ 种用不到的多国语言资源
+        resourceConfigurations += listOf("zh", "en")
     }
 
     signingConfigs {
@@ -40,6 +42,10 @@ android {
     }
 
     packaging {
+        // minSdk >= 28 默认不压缩 classes.dex，改为 true 恢复压缩以大幅减小 APK 文件体积
+        dex {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "META-INF/LICENSE*",

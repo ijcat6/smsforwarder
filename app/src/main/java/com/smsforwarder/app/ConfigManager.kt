@@ -19,10 +19,18 @@ data class ForwardConfig(
     val parsedKeywords: List<String> = SmsForwarder.parseKeywords(filterKeywords)
 }
 
+data class TestDraft(
+    val slot: Int,
+    val sender: String,
+    val body: String
+)
+
 object ConfigManager {
     const val DEFAULT_SIM1_NAME = "卡1"
     const val DEFAULT_SIM2_NAME = "卡2"
     const val DEFAULT_TITLE_TEMPLATE = "[{sim}] 短信: {sender}"
+    const val DEFAULT_TEST_SENDER = "10086"
+    const val DEFAULT_TEST_BODY = "Gotify 转发连通性测试正常。"
 
     const val FILTER_OFF = "off"
     const val FILTER_INCLUDE = "include"
@@ -101,6 +109,24 @@ object ConfigManager {
             .putBoolean("gotify_enabled", normalized.gotifyEnabled)
             .putString("gotify_url", normalized.gotifyUrl)
             .putString("gotify_token", normalized.gotifyToken)
+            .apply()
+    }
+
+    fun loadTestDraft(context: Context): TestDraft {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val slot = sp.getInt("test_slot", 0).coerceIn(0, 1)
+        val sender = sp.getString("test_sender", DEFAULT_TEST_SENDER).orEmpty()
+            .ifBlank { DEFAULT_TEST_SENDER }
+        val body = sp.getString("test_body", DEFAULT_TEST_BODY).orEmpty()
+            .ifBlank { DEFAULT_TEST_BODY }
+        return TestDraft(slot, sender, body)
+    }
+
+    fun saveTestDraft(context: Context, draft: TestDraft) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("test_slot", draft.slot.coerceIn(0, 1))
+            .putString("test_sender", draft.sender.trim())
+            .putString("test_body", draft.body)
             .apply()
     }
 
