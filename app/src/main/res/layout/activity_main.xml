@@ -39,17 +39,36 @@
         app:tabGravity="fill"
         app:tabIndicatorFullWidth="false"
         app:tabIndicatorHeight="3dp"
-        app:tabInlineLabel="true"
-        app:tabMode="fixed" />
+        app:tabMode="fixed">
+
+        <com.google.android.material.tabs.TabItem
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="运行概览" />
+
+        <com.google.android.material.tabs.TabItem
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="转发设置" />
+    </com.google.android.material.tabs.TabLayout>
 
     <com.google.android.material.divider.MaterialDivider
         android:layout_width="match_parent"
         android:layout_height="wrap_content" />
 
-    <androidx.viewpager2.widget.ViewPager2
-        android:id="@+id/view_pager"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="?attr/colorSurfaceContainerLow" />
+        android:background="?attr/colorSurfaceContainerLow">
+
+        <include
+            android:id="@+id/page_overview"
+            layout="@layout/page_overview" />
+
+        <include
+            android:id="@+id/page_channels"
+            layout="@layout/page_channels"
+            android:visibility="gone" />
+    </FrameLayout>
 </LinearLayout>

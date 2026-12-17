@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="ic_launcher_bg">#1D4ED8</color>
+
     <color name="status_ok_bg">#DCFCE7</color>
     <color name="status_ok_fg">#166534</color>
 

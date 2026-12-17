@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId = "com.smsforwarder.app"
-        minSdk = 26
+        minSdk = 33
         targetSdk = 35
-        versionCode = 12
-        versionName = "2.0.0"
+        versionCode = 13
+        versionName = "2.1.0"
     }
 
     signingConfigs {
@@ -69,6 +69,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
-    implementation("androidx.viewpager2:viewpager2:1.1.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
 }

@@ -40,8 +40,7 @@ class ForwardWorker(
             onConnectionCreated = { conn -> activeConnection = conn }
         )
 
-        if (isStopped) return Result.retry()
-
+        // 优先结算已成功或可能已送达的结果，避免 Worker 恰好在回包瞬间被中止引发重复推送
         return when {
             outcome.success -> {
                 ConfigManager.appendLog(
@@ -59,6 +58,7 @@ class ForwardWorker(
                 )
                 Result.success()
             }
+            isStopped -> Result.retry()
             outcome.retryable && runAttemptCount < MAX_RETRY_ATTEMPTS -> {
                 val attempt = runAttemptCount + 1
                 ConfigManager.appendLog(
